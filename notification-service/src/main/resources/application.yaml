@@ -1,0 +1,32 @@
+server:
+  port: 8084
+
+spring:
+  application:
+    name: notification-service
+  data:
+    mongodb:
+      uri: mongodb://mongo:mongo@localhost:27017/social_platform_notifications?authSource=admin
+      uuid-representation: standard
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: notification-service
+      auto-offset-reset: earliest
+security:
+  jwt:
+    secret: ${JWT_SECRET:this-is-a-dev-only-secret-change-in-production-min-256-bits}
+    access-ttl-seconds: 900
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+  instance:
+    prefer-ip-address: true
