@@ -11,10 +11,11 @@ import com.socialplatform.user_service.exception.InvalidCredentialsException;
 import com.socialplatform.user_service.exception.InvalidTokenException;
 import com.socialplatform.user_service.repository.RefreshTokenRepository;
 import com.socialplatform.user_service.repository.UserRepository;
-import com.socialplatform.user_service.security.JwtService;
+import com.socialplatform.common.security.JwtIssuer;
+import com.socialplatform.common.security.TokenRevocationStore;
+import com.socialplatform.user_service.event.UserEventOutbox;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -34,15 +35,27 @@ class AuthServiceTest {
 
     private final UserRepository users = mock(UserRepository.class);
     private final RefreshTokenRepository tokens = mock(RefreshTokenRepository.class);
-    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+    private final UserEventOutbox events = mock(UserEventOutbox.class);
+    private final TokenRevocationStore revocations = mock(TokenRevocationStore.class);
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(4);
-    private final JwtService jwt = new JwtService("test-secret-test-secret-test-secret-1234", 900);
+    private final JwtIssuer jwt = testIssuer();
     private AuthService service;
 
     @BeforeEach
     void setUp() {
-        service = new AuthService(users, tokens, encoder, jwt, events, Duration.ofDays(30));
+        service = new AuthService(users, tokens, encoder, jwt, events, revocations, Duration.ofDays(30));
         when(tokens.save(any(RefreshToken.class))).thenAnswer(i -> i.getArgument(0));
+    }
+
+    static JwtIssuer testIssuer() {
+        try {
+            var gen = java.security.KeyPairGenerator.getInstance("EC");
+            gen.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            var kp = gen.generateKeyPair();
+            return new JwtIssuer(kp.getPrivate(), kp.getPublic(), 900, java.time.Clock.systemUTC());
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private User user(String username, String rawPassword) {
@@ -64,7 +77,7 @@ class AuthServiceTest {
         assertThat(result.refreshToken()).isNotBlank();
         assertThat(result.response().user().username()).isEqualTo("ali");
         verify(users).saveAndFlush(argThat(u -> u.getEmail().equals("ali@example.com")));
-        verify(events).publishEvent(any(UserEvents.UserRegisteredEvent.class));
+        verify(events).registered(any(UserEvents.UserRegisteredEvent.class));
     }
 
     @Test
@@ -124,6 +137,31 @@ class AuthServiceTest {
         assertThatThrownBy(() -> service.refresh("raw")).isInstanceOf(InvalidTokenException.class);
         verify(tokens).revokeFamily(eq(family), any(Instant.class));
         verify(tokens, never()).save(any());
+        // Güvenlik regresyonu: saldırganın elindeki access token da anında iptal edilmeli
+        verify(revocations).revokeAllIssuedBefore(eq(u.getId()), any(Instant.class), any(Duration.class));
+    }
+
+    @Test
+    void theftDetectionStillRevokesFamilyWhenRevocationStoreIsDown() {
+        User u = user("ali", "Correct1");
+        UUID family = UUID.randomUUID();
+        RefreshToken stolen = new RefreshToken(u, AuthService.hashToken("raw"), family, Instant.now().plusSeconds(60));
+        stolen.revoke();
+        when(tokens.findByTokenHash(anyString())).thenReturn(Optional.of(stolen));
+        org.mockito.Mockito.doThrow(new IllegalStateException("redis down"))
+                .when(revocations).revokeAllIssuedBefore(any(), any(), any());
+
+        assertThatThrownBy(() -> service.refresh("raw")).isInstanceOf(InvalidTokenException.class);
+        verify(tokens).revokeFamily(eq(family), any(Instant.class));
+    }
+
+    @Test
+    void logoutAllRevokesRefreshAndAccessTokens() {
+        UUID userId = UUID.randomUUID();
+        service.logoutAll(userId);
+        verify(tokens).revokeAllForUser(eq(userId), any(Instant.class));
+        verify(revocations).revokeAllIssuedBefore(eq(userId), any(Instant.class),
+                argThat(d -> d.compareTo(Duration.ofSeconds(900)) > 0));
     }
 
     @Test

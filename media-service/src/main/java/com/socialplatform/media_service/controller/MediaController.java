@@ -3,7 +3,7 @@ package com.socialplatform.media_service.controller;
 import com.socialplatform.media_service.dto.MediaAssetResponse;
 import com.socialplatform.media_service.entity.MediaAsset;
 import com.socialplatform.media_service.exception.MediaExceptions;
-import com.socialplatform.media_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.media_service.service.MediaService;
 import com.socialplatform.media_service.service.StorageService;
 import org.springframework.core.io.InputStreamResource;

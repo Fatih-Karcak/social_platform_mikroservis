@@ -1,5 +1,6 @@
 package com.socialplatform.notification_service.service;
 
+import com.socialplatform.common.realtime.RealtimeFanout;
 import com.socialplatform.notification_service.document.Notification;
 import com.socialplatform.notification_service.dto.NotificationResponse;
 import com.socialplatform.notification_service.repository.NotificationRepository;
@@ -12,9 +13,9 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -25,17 +26,17 @@ public class NotificationService {
     private static final int MAX_PAGE = 50;
 
     private final NotificationRepository repository;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final RealtimeFanout realtime;
     private final MongoTemplate mongoTemplate;
 
-    public NotificationService(NotificationRepository repository, SimpMessagingTemplate messagingTemplate,
+    public NotificationService(NotificationRepository repository, RealtimeFanout realtime,
                                MongoTemplate mongoTemplate) {
         this.repository = repository;
-        this.messagingTemplate = messagingTemplate;
+        this.realtime = realtime;
         this.mongoTemplate = mongoTemplate;
     }
 
-    /** Kaydeder ve kullanıcı bağlıysa anlık iletir. Aynı dedupKey ile ikinci çağrı sessizce yok sayılır. */
+    /** Kaydeder ve kullanıcı bağlıysa (hangi instance'ta olursa olsun) anlık iletir. Aynı dedupKey ile ikinci çağrı sessizce yok sayılır. */
     public void createAndPush(Notification notification) {
         Notification saved;
         try {
@@ -44,8 +45,8 @@ public class NotificationService {
             log.debug("Mükerrer event yok sayıldı: {}", e.getMessage());
             return;
         }
-        messagingTemplate.convertAndSendToUser(saved.getRecipientId().toString(), USER_QUEUE,
-                NotificationResponse.from(saved));
+        // Alıcı hangi instance'a bağlıysa oraya ulaşır (Redis pub/sub); bağlı değilse REST ile okur.
+        realtime.sendToUsers(List.of(saved.getRecipientId()), USER_QUEUE, NotificationResponse.from(saved));
     }
 
     public Page<NotificationResponse> list(UUID userId, int page, int size) {

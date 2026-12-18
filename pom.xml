@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Reactor: tek komutla tüm servisler derlenir/test edilir (mvn verify).
+  Servisler kendi Spring Boot parent'larını korur; bu pom yalnızca toplayıcıdır.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<groupId>com.socialplatform</groupId>
+	<artifactId>social-platform</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<packaging>pom</packaging>
+
+	<modules>
+		<module>platform-common</module>
+		<module>eureka-server</module>
+		<module>api-gateway</module>
+		<module>user-service</module>
+		<module>feed-service</module>
+		<module>media-service</module>
+		<module>messaging-service</module>
+		<module>notification-service</module>
+	</modules>
+</project>

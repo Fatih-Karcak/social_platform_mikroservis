@@ -1,10 +1,9 @@
 package com.socialplatform.notification_service.config;
 
+import com.socialplatform.common.kafka.KafkaDeadLetterSupport;
 import com.socialplatform.notification_service.dto.event.Events;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.serialization.StringDeserializer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,10 +11,8 @@ import org.springframework.kafka.annotation.EnableKafka;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
-import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
-import org.springframework.util.backoff.ExponentialBackOff;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -23,8 +20,6 @@ import java.util.Map;
 @Configuration
 @EnableKafka
 public class KafkaConsumerConfig {
-
-    private static final Logger log = LoggerFactory.getLogger(KafkaConsumerConfig.class);
 
     @Value("${spring.kafka.bootstrap-servers}")
     private String bootstrapServers;
@@ -44,22 +39,19 @@ public class KafkaConsumerConfig {
         config.put(JacksonJsonDeserializer.TYPE_MAPPINGS, String.join(",",
                 "userRegistered:" + Events.UserRegisteredEvent.class.getName(),
                 "userFollowed:" + Events.UserFollowedEvent.class.getName(),
+                "userUnfollowed:" + Events.UserUnfollowedEvent.class.getName(),
                 "postLiked:" + Events.PostLikedEvent.class.getName(),
-                "postCommented:" + Events.PostCommentedEvent.class.getName(),
-                "messageSent:" + Events.MessageSentEvent.class.getName()));
+                "postCommented:" + Events.PostCommentedEvent.class.getName()));
         return new DefaultKafkaConsumerFactory<>(config);
     }
 
+    /** Önceden başarısız olaylar loglanıp atlanıyordu (sessiz kayıp); artık denemeler tükenince DLT'ye gider. */
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, Object> kafkaListenerContainerFactory(
             ConsumerFactory<String, Object> consumerFactory) {
         var factory = new ConcurrentKafkaListenerContainerFactory<String, Object>();
         factory.setConsumerFactory(consumerFactory);
-        var backOff = new ExponentialBackOff(500, 2.0);
-        backOff.setMaxElapsedTime(10_000);
-        factory.setCommonErrorHandler(new DefaultErrorHandler(
-                (record, ex) -> log.error("Event işlenemedi, atlanıyor: topic={}, offset={}",
-                        record.topic(), record.offset(), ex), backOff));
+        factory.setCommonErrorHandler(KafkaDeadLetterSupport.errorHandler(bootstrapServers));
         return factory;
     }
 }

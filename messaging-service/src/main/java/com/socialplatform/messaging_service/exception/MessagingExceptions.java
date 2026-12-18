@@ -4,15 +4,20 @@ public final class MessagingExceptions {
 
     private MessagingExceptions() {}
 
+    /** Sohbet yok VEYA kullanıcı katılımcı değil: ikisi ayırt edilmez (varlık sızdırılmaz). */
     public static class NotFoundException extends RuntimeException {
-        public NotFoundException(String m) { super(m); }
+        public NotFoundException(String message) { super(message); }
     }
 
-    public static class ForbiddenException extends RuntimeException {
-        public ForbiddenException(String m) { super(m); }
+    public static class UnknownUserException extends RuntimeException {
+        public UnknownUserException() { super("Kullanıcı bulunamadı"); }
     }
 
     public static class BadRequestException extends RuntimeException {
-        public BadRequestException(String m) { super(m); }
+        public BadRequestException(String message) { super(message); }
+    }
+
+    public static class RateLimitedException extends RuntimeException {
+        public RateLimitedException() { super("Çok hızlı mesaj gönderiyorsunuz, lütfen biraz bekleyin"); }
     }
 }

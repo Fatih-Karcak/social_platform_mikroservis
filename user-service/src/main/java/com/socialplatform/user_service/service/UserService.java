@@ -10,7 +10,7 @@ import com.socialplatform.user_service.exception.BadRequestException;
 import com.socialplatform.user_service.exception.NotFoundException;
 import com.socialplatform.user_service.repository.FollowRepository;
 import com.socialplatform.user_service.repository.UserRepository;
-import org.springframework.context.ApplicationEventPublisher;
+import com.socialplatform.user_service.event.UserEventOutbox;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,10 +27,10 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final FollowRepository followRepository;
-    private final ApplicationEventPublisher events;
+    private final UserEventOutbox events;
 
     public UserService(UserRepository userRepository, FollowRepository followRepository,
-                       ApplicationEventPublisher events) {
+                       UserEventOutbox events) {
         this.userRepository = userRepository;
         this.followRepository = followRepository;
         this.events = events;
@@ -84,22 +84,17 @@ public class UserService {
         if (target.getId().equals(followerId)) {
             throw new BadRequestException("Kendinizi takip edemezsiniz");
         }
-        var id = new Follow.FollowId(followerId, target.getId());
-        if (followRepository.existsById(id)) {
-            return;
+        if (followRepository.insertIfAbsent(followerId, target.getId()) == 1) {
+            events.followed(UserEvents.UserFollowedEvent.of(followerId, followerUsername, target.getId()));
         }
-        followRepository.save(new Follow(followerId, target.getId()));
-        events.publishEvent(UserEvents.UserFollowedEvent.of(followerId, followerUsername, target.getId()));
     }
 
     @Transactional
     public void unfollow(UUID followerId, String targetUsername) {
         User target = userRepository.findByUsernameIgnoreCase(targetUsername)
                 .orElseThrow(() -> new NotFoundException("Kullanıcı bulunamadı"));
-        var id = new Follow.FollowId(followerId, target.getId());
-        if (followRepository.existsById(id)) {
-            followRepository.deleteById(id);
-            events.publishEvent(UserEvents.UserUnfollowedEvent.of(followerId, target.getId()));
+        if (followRepository.deleteIfPresent(followerId, target.getId()) == 1) {
+            events.unfollowed(UserEvents.UserUnfollowedEvent.of(followerId, target.getId()));
         }
     }
 

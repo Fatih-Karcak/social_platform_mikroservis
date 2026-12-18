@@ -13,11 +13,12 @@ import com.socialplatform.user_service.exception.InvalidCredentialsException;
 import com.socialplatform.user_service.exception.InvalidTokenException;
 import com.socialplatform.user_service.repository.RefreshTokenRepository;
 import com.socialplatform.user_service.repository.UserRepository;
-import com.socialplatform.user_service.security.JwtService;
+import com.socialplatform.common.security.JwtIssuer;
+import com.socialplatform.common.security.TokenRevocationStore;
+import com.socialplatform.user_service.event.UserEventOutbox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -48,8 +49,9 @@ public class AuthService {
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
-    private final JwtService jwtService;
-    private final ApplicationEventPublisher events;
+    private final JwtIssuer jwtIssuer;
+    private final UserEventOutbox events;
+    private final TokenRevocationStore revocations;
     private final Duration refreshTtl;
     private final SecureRandom secureRandom = new SecureRandom();
     /** Kullanıcı bulunamadığında da bcrypt çalıştırılır: yanıt süresinden kullanıcı varlığı anlaşılamaz. */
@@ -58,14 +60,16 @@ public class AuthService {
     public AuthService(UserRepository userRepository,
                        RefreshTokenRepository refreshTokenRepository,
                        PasswordEncoder passwordEncoder,
-                       JwtService jwtService,
-                       ApplicationEventPublisher events,
+                       JwtIssuer jwtIssuer,
+                       UserEventOutbox events,
+                       TokenRevocationStore revocations,
                        @Value("${security.refresh-token.ttl:P30D}") Duration refreshTtl) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
-        this.jwtService = jwtService;
+        this.jwtIssuer = jwtIssuer;
         this.events = events;
+        this.revocations = revocations;
         this.refreshTtl = refreshTtl;
         this.dummyHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
@@ -90,8 +94,8 @@ public class AuthService {
         User user = userRepository.saveAndFlush(
                 new User(username, email, passwordEncoder.encode(request.password()), displayName));
 
-        // Kafka'ya yalnızca commit sonrası gider (UserEventPublisher). E-posta event'e konmaz (PII minimizasyonu).
-        events.publishEvent(UserEvents.UserRegisteredEvent.of(user.getId(), user.getUsername()));
+        // Olay aynı transaction'da outbox'a yazılır; Kafka'ya relay commit sonrası taşır. E-posta event'e konmaz (PII).
+        events.registered(UserEvents.UserRegisteredEvent.of(user.getId(), user.getUsername()));
         return issueTokens(user, UUID.randomUUID());
     }
 
@@ -134,6 +138,9 @@ public class AuthService {
             int revoked = refreshTokenRepository.revokeFamily(stored.getFamilyId(), Instant.now());
             log.warn("Refresh token yeniden kullanımı tespit edildi! userId={}, family={}, iptal edilen={}",
                     stored.getUser().getId(), stored.getFamilyId(), revoked);
+            // Saldırganın elindeki access token da süresini beklemeden geçersiz olur.
+            // Meşru cihazlar kendi (çalınmamış) refresh token aileleriyle sessizce yeni token alır.
+            revokeAccessTokensQuietly(stored.getUser().getId());
             throw new InvalidTokenException("Oturum geçersiz kılındı, lütfen tekrar giriş yapın");
         }
         if (stored.isExpired()) {
@@ -162,6 +169,21 @@ public class AuthService {
     @Transactional
     public void logoutAll(UUID userId) {
         refreshTokenRepository.revokeAllForUser(userId, Instant.now());
+        // Açık oturumlardaki access token'lar ve WebSocket bağlantıları da anında geçersiz
+        revocations.revokeAllIssuedBefore(userId, Instant.now(), accessTokenRetention());
+    }
+
+    private Duration accessTokenRetention() {
+        return Duration.ofSeconds(jwtIssuer.ttlSeconds() + 60);
+    }
+
+    private void revokeAccessTokensQuietly(UUID userId) {
+        try {
+            revocations.revokeAllIssuedBefore(userId, Instant.now(), accessTokenRetention());
+        } catch (RuntimeException e) {
+            // Refresh ailesi yine de iptal edilir (transaction geri alınmaz); access token'lar en geç süresinde düşer
+            log.error("Access token iptali kaydedilemedi, userId={}", userId, e);
+        }
     }
 
     /** Süresi 7 günden uzun süre önce dolmuş token kayıtlarını temizler (tablo şişmesini önler). */
@@ -179,11 +201,11 @@ public class AuthService {
     }
 
     private AuthResult issueTokens(User user, UUID familyId) {
-        String accessToken = jwtService.generateAccessToken(user.getId(), user.getUsername());
+        String accessToken = jwtIssuer.issue(user.getId(), user.getUsername());
         String rawRefreshToken = generateSecureRandomToken();
         refreshTokenRepository.save(new RefreshToken(
                 user, hashToken(rawRefreshToken), familyId, Instant.now().plus(refreshTtl)));
-        var body = new AuthResponse(accessToken, jwtService.getAccessTokenTtlSeconds(), UserSummary.from(user));
+        var body = new AuthResponse(accessToken, jwtIssuer.ttlSeconds(), UserSummary.from(user));
         return new AuthResult(body, rawRefreshToken);
     }
 

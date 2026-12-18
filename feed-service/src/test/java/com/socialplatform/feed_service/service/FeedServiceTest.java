@@ -10,9 +10,9 @@ import com.socialplatform.feed_service.exception.NotFoundException;
 import com.socialplatform.feed_service.repository.CommentRepository;
 import com.socialplatform.feed_service.repository.LikeRepository;
 import com.socialplatform.feed_service.repository.PostRepository;
-import com.socialplatform.feed_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
+import com.socialplatform.feed_service.event.FeedEventOutbox;
 import org.springframework.data.domain.Limit;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -32,7 +32,7 @@ class FeedServiceTest {
     private final PostRepository posts = mock(PostRepository.class);
     private final LikeRepository likes = mock(LikeRepository.class);
     private final CommentRepository comments = mock(CommentRepository.class);
-    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+    private final FeedEventOutbox events = mock(FeedEventOutbox.class);
     private final FeedService service = new FeedService(posts, likes, comments, events);
     private final AuthenticatedUser alice = new AuthenticatedUser(UUID.randomUUID(), "alice");
     private final AuthenticatedUser bob = new AuthenticatedUser(UUID.randomUUID(), "bob");
@@ -54,7 +54,7 @@ class FeedServiceTest {
         service.likePost(p.getId(), alice);
 
         verify(posts, times(1)).adjustLikeCount(p.getId(), 1);
-        verify(events, times(1)).publishEvent(any(FeedEvents.PostLikedEvent.class));
+        verify(events, times(1)).postLiked(any(FeedEvents.PostLikedEvent.class));
     }
 
     @Test
@@ -118,6 +118,6 @@ class FeedServiceTest {
         });
         PostResponse r = service.createPost(alice, new CreatePostRequest("  merhaba  ", null));
         assertThat(r.content()).isEqualTo("merhaba");
-        verify(events).publishEvent(any(FeedEvents.PostCreatedEvent.class));
+        verify(events).postCreated(any(FeedEvents.PostCreatedEvent.class));
     }
 }

@@ -1,6 +1,8 @@
 package com.socialplatform.api_gateway.filter;
 
-import com.socialplatform.api_gateway.security.JwtService;
+import com.socialplatform.api_gateway.security.ReactiveTokenRevocationChecker;
+import com.socialplatform.common.security.JwtIssuer;
+import com.socialplatform.common.security.JwtVerifier;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
@@ -20,14 +22,57 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class JwtAuthenticationGlobalFilterTest {
 
-    private static final String SECRET = "test-secret-test-secret-test-secret-1234";
-    private final JwtAuthenticationGlobalFilter filter = new JwtAuthenticationGlobalFilter(new JwtService(SECRET));
+    private static final java.security.KeyPair KEYS = keyPair();
+    private static final JwtIssuer ISSUER = new JwtIssuer(KEYS.getPrivate(), KEYS.getPublic(), 900,
+            java.time.Clock.systemUTC());
+    private final ReactiveTokenRevocationChecker revocations = org.mockito.Mockito.mock(ReactiveTokenRevocationChecker.class);
+    private final JwtAuthenticationGlobalFilter filter = new JwtAuthenticationGlobalFilter(
+            new JwtVerifier(java.util.Base64.getEncoder().encodeToString(KEYS.getPublic().getEncoded())), revocations);
+
+    {
+        org.mockito.Mockito.when(revocations.isRevoked(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(false));
+    }
+
+    private static java.security.KeyPair keyPair() {
+        try {
+            var gen = java.security.KeyPairGenerator.getInstance("EC");
+            gen.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            return gen.generateKeyPair();
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private static String token(UUID id) {
-        return Jwts.builder().issuer("social-platform").subject(id.toString())
-                .claim("username", "ali").claim("type", "access")
+        return ISSUER.issue(id, "ali");
+    }
+
+    /** Güvenlik regresyonu: eski paylaşılan HS256 sırrıyla imzalanmış token artık kabul edilmez. */
+    @Test
+    void rejectsLegacyHs256Tokens() {
+        String legacy = Jwts.builder().issuer("social-platform").subject(UUID.randomUUID().toString())
+                .claim("username", "ali").claim("type", "access").issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + 60_000))
-                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8))).compact();
+                .signWith(Keys.hmacShaKeyFor("dev-only-secret-change-me-please-0123456789abcdef"
+                        .getBytes(StandardCharsets.UTF_8))).compact();
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/posts")
+                .header("Authorization", "Bearer " + legacy));
+        var chain = new CapturingChain();
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(chain.captured.get()).isNull();
+    }
+
+    /** "Tüm cihazlardan çık" sonrası geçerli imzalı token da reddedilir. */
+    @Test
+    void rejectsRevokedToken() {
+        org.mockito.Mockito.when(revocations.isRevoked(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(true));
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/posts")
+                .header("Authorization", "Bearer " + token(UUID.randomUUID())));
+        var chain = new CapturingChain();
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(chain.captured.get()).isNull();
     }
 
     private static final class CapturingChain implements GatewayFilterChain {

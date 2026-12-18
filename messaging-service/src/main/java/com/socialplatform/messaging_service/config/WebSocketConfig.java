@@ -1,6 +1,6 @@
 package com.socialplatform.messaging_service.config;
 
-import com.socialplatform.messaging_service.security.StompAuthChannelInterceptor;
+import com.socialplatform.common.security.StompAuthChannelInterceptor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
@@ -31,7 +31,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
-        // Tek instance için in-memory broker. Yatay ölçek için enableStompBrokerRelay (RabbitMQ) kullanılmalı.
+        // Her instance'ın yerel broker'ı yalnızca kendi oturumlarını bilir; instance'lar arası dağıtım
+        // RedisRealtimeFanout ile yapılır (kalıcı veri Mongo'da, kopan istemci REST ile senkronlar).
         registry.enableSimpleBroker("/queue")
                 .setHeartbeatValue(new long[]{10_000, 10_000})
                 .setTaskScheduler(heartbeatScheduler());

@@ -3,7 +3,7 @@ package com.socialplatform.user_service.controller;
 import com.socialplatform.user_service.dto.UpdateProfileRequest;
 import com.socialplatform.user_service.dto.UserProfile;
 import com.socialplatform.user_service.dto.UserSummary;
-import com.socialplatform.user_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.user_service.service.UserService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;

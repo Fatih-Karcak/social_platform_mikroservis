@@ -28,9 +28,9 @@ public class MongoConfig extends AbstractMongoClientConfiguration {
         builder.applyConnectionString(connectionString).uuidRepresentation(UuidRepresentation.STANDARD);
     }
 
-    /** @Indexed / @CompoundIndex tanımlarının gerçekten oluşturulması için. */
+    /** İndeksler {@link MongoSchemaInitializer} ile açıkça (ve veri göçünden SONRA) oluşturulur. */
     @Override
     protected boolean autoIndexCreation() {
-        return true;
+        return false;
     }
 }

@@ -7,6 +7,12 @@ import com.socialplatform.notification_service.service.NotificationService;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+/**
+ * Bildirim üreten olaylar. Her bildirimin dedupKey'i (eventId + alıcı) benzersiz index'lidir:
+ * Kafka'nın at-least-once teslimi aynı bildirimi iki kez oluşturamaz.
+ * <p>{@code message.sent} artık bildirim üretmez: sohbet okunmamış sayıları messaging-service'te
+ * tutulur ve her mesaj için ayrıca bir bildirim, aynı şeyi iki ayrı rozette saydırıyordu.
+ */
 @Component
 public class NotificationEventConsumer {
 
@@ -16,7 +22,7 @@ public class NotificationEventConsumer {
         this.notificationService = notificationService;
     }
 
-    private static String dedup(Object eventId, Object recipient) {
+    static String dedup(Object eventId, Object recipient) {
         return eventId == null ? null : eventId + ":" + recipient;
     }
 
@@ -24,13 +30,6 @@ public class NotificationEventConsumer {
     public void onUserRegistered(Events.UserRegisteredEvent e) {
         notificationService.createAndPush(new Notification(e.userId(), NotificationType.USER_WELCOME,
                 "Aramıza hoş geldin, " + e.username() + "!", null, null, dedup(e.eventId(), e.userId())));
-    }
-
-    @KafkaListener(topics = "user.followed")
-    public void onUserFollowed(Events.UserFollowedEvent e) {
-        notificationService.createAndPush(new Notification(e.followeeId(), NotificationType.NEW_FOLLOWER,
-                e.followerUsername() + " seni takip etmeye başladı", e.followerUsername(), e.followerUsername(),
-                dedup(e.eventId(), e.followeeId())));
     }
 
     @KafkaListener(topics = "post.liked")
@@ -51,14 +50,5 @@ public class NotificationEventConsumer {
         notificationService.createAndPush(new Notification(e.postAuthorId(), NotificationType.POST_COMMENTED,
                 e.commentAuthorUsername() + " yorum yaptı: " + e.commentPreview(), e.commentAuthorUsername(),
                 e.postId().toString(), dedup(e.eventId(), e.postAuthorId())));
-    }
-
-    @KafkaListener(topics = "message.sent")
-    public void onMessageSent(Events.MessageSentEvent e) {
-        for (var recipientId : e.recipientIds()) {
-            notificationService.createAndPush(new Notification(recipientId, NotificationType.NEW_MESSAGE,
-                    e.senderUsername() + ": " + e.contentPreview(), e.senderUsername(), e.conversationId(),
-                    dedup(e.eventId(), recipientId)));
-        }
     }
 }

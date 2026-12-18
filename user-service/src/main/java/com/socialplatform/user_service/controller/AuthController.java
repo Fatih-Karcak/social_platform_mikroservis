@@ -4,7 +4,7 @@ import com.socialplatform.user_service.dto.AuthResponse;
 import com.socialplatform.user_service.dto.LoginRequest;
 import com.socialplatform.user_service.dto.RegisterRequest;
 import com.socialplatform.user_service.exception.InvalidTokenException;
-import com.socialplatform.user_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.user_service.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;

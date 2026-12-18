@@ -43,7 +43,8 @@ eureka:
 
 security:
   jwt:
-    secret: ${JWT_SECRET:dev-only-secret-change-me-please-0123456789abcdef}
+    # Yalnızca PUBLIC key(ler): bu servis token doğrular ama üretemez
+    public-keys: ${JWT_PUBLIC_KEYS:}
 
 management:
   endpoints:

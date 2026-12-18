@@ -31,6 +31,9 @@ public class Notification {
     @Indexed(expireAfter = "90d")
     private Instant createdAt = Instant.now();
 
+    /**
+     * NEW_MESSAGE artık üretilmiyor; mevcut (en fazla 90 günlük) kayıtlar okunabilsin diye enum'da kalır.
+     */
     public enum NotificationType { USER_WELCOME, NEW_FOLLOWER, POST_LIKED, POST_COMMENTED, NEW_MESSAGE }
 
     protected Notification() {}

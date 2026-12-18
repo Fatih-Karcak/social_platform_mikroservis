@@ -1,7 +1,7 @@
 package com.socialplatform.notification_service.controller;
 
 import com.socialplatform.notification_service.dto.NotificationResponse;
-import com.socialplatform.notification_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.notification_service.service.NotificationService;
 import org.springframework.data.web.PagedModel;
 import org.springframework.http.ResponseEntity;

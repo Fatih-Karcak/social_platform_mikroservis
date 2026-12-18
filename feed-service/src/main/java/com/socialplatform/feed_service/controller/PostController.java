@@ -1,7 +1,7 @@
 package com.socialplatform.feed_service.controller;
 
 import com.socialplatform.feed_service.dto.*;
-import com.socialplatform.feed_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.feed_service.service.FeedService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;

@@ -9,8 +9,8 @@ import com.socialplatform.feed_service.exception.NotFoundException;
 import com.socialplatform.feed_service.repository.CommentRepository;
 import com.socialplatform.feed_service.repository.LikeRepository;
 import com.socialplatform.feed_service.repository.PostRepository;
-import com.socialplatform.feed_service.security.AuthenticatedUser;
-import org.springframework.context.ApplicationEventPublisher;
+import com.socialplatform.common.security.AuthenticatedUser;
+import com.socialplatform.feed_service.event.FeedEventOutbox;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,10 +32,10 @@ public class FeedService {
     private final PostRepository postRepository;
     private final LikeRepository likeRepository;
     private final CommentRepository commentRepository;
-    private final ApplicationEventPublisher events;
+    private final FeedEventOutbox events;
 
     public FeedService(PostRepository postRepository, LikeRepository likeRepository,
-                       CommentRepository commentRepository, ApplicationEventPublisher events) {
+                       CommentRepository commentRepository, FeedEventOutbox events) {
         this.postRepository = postRepository;
         this.likeRepository = likeRepository;
         this.commentRepository = commentRepository;
@@ -46,7 +46,7 @@ public class FeedService {
     public PostResponse createPost(AuthenticatedUser author, CreatePostRequest request) {
         Post post = postRepository.save(
                 new Post(author.id(), author.username(), request.content().strip(), request.mediaId()));
-        events.publishEvent(new FeedEvents.PostCreatedEvent(
+        events.postCreated(new FeedEvents.PostCreatedEvent(
                 UUID.randomUUID(), post.getId(), author.id(), author.username(), Instant.now()));
         return toResponse(post, false);
     }
@@ -91,7 +91,7 @@ public class FeedService {
         Post post = findPost(postId);
         if (likeRepository.insertIgnore(postId, user.id()) == 1) {
             postRepository.adjustLikeCount(postId, 1);
-            events.publishEvent(new FeedEvents.PostLikedEvent(UUID.randomUUID(), postId, post.getAuthorId(),
+            events.postLiked(new FeedEvents.PostLikedEvent(UUID.randomUUID(), postId, post.getAuthorId(),
                     user.id(), user.username(), Instant.now()));
         }
     }
@@ -110,7 +110,7 @@ public class FeedService {
         String content = request.content().strip();
         Comment comment = commentRepository.save(new Comment(postId, author.id(), author.username(), content));
         postRepository.adjustCommentCount(postId, 1);
-        events.publishEvent(new FeedEvents.PostCommentedEvent(UUID.randomUUID(), postId, comment.getId(),
+        events.postCommented(new FeedEvents.PostCommentedEvent(UUID.randomUUID(), postId, comment.getId(),
                 post.getAuthorId(), author.id(), author.username(), preview(content), Instant.now()));
         return toCommentResponse(comment);
     }

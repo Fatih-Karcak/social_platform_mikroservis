@@ -1,6 +1,7 @@
 package com.socialplatform.api_gateway.filter;
 
-import com.socialplatform.api_gateway.security.JwtService;
+import com.socialplatform.api_gateway.security.ReactiveTokenRevocationChecker;
+import com.socialplatform.common.security.JwtVerifier;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
@@ -52,10 +53,12 @@ public class JwtAuthenticationGlobalFilter implements GlobalFilter, Ordered {
     );
 
     private final AntPathMatcher matcher = new AntPathMatcher();
-    private final JwtService jwtService;
+    private final JwtVerifier verifier;
+    private final ReactiveTokenRevocationChecker revocations;
 
-    public JwtAuthenticationGlobalFilter(JwtService jwtService) {
-        this.jwtService = jwtService;
+    public JwtAuthenticationGlobalFilter(JwtVerifier verifier, ReactiveTokenRevocationChecker revocations) {
+        this.verifier = verifier;
+        this.revocations = revocations;
     }
 
     @Override
@@ -79,11 +82,13 @@ public class JwtAuthenticationGlobalFilter implements GlobalFilter, Ordered {
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
             return unauthorized(exchange);
         }
-        return jwtService.validate(authHeader.substring(7))
-                .map(user -> chain.filter(exchange.mutate().request(builder
-                        .header(USER_ID_HEADER, user.id().toString())
-                        .header(USERNAME_HEADER, user.username())
-                        .build()).build()))
+        return verifier.validate(authHeader.substring(7))
+                .map(user -> revocations.isRevoked(user).flatMap(revoked -> revoked
+                        ? unauthorized(exchange)
+                        : chain.filter(exchange.mutate().request(builder
+                                .header(USER_ID_HEADER, user.id().toString())
+                                .header(USERNAME_HEADER, user.username())
+                                .build()).build())))
                 .orElseGet(() -> unauthorized(exchange));
     }
 

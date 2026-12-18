@@ -1,16 +1,29 @@
 package com.socialplatform.messaging_service.controller;
 
-import com.socialplatform.messaging_service.dto.MessagingDtos.*;
-import com.socialplatform.messaging_service.security.AuthenticatedUser;
+import com.socialplatform.common.security.AuthenticatedUser;
+import com.socialplatform.messaging_service.dto.MessagingDtos.ConversationPage;
+import com.socialplatform.messaging_service.dto.MessagingDtos.ConversationResponse;
+import com.socialplatform.messaging_service.dto.MessagingDtos.CreateDirectConversationRequest;
+import com.socialplatform.messaging_service.dto.MessagingDtos.CreateGroupConversationRequest;
+import com.socialplatform.messaging_service.dto.MessagingDtos.MessageResponse;
+import com.socialplatform.messaging_service.dto.MessagingDtos.ReadRequest;
+import com.socialplatform.messaging_service.dto.MessagingDtos.SendRestMessageRequest;
 import com.socialplatform.messaging_service.service.MessagingService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
+/** Tüm uçlarda kimlik yalnızca doğrulanmış JWT'den alınır; parametreyle başkası adına işlem yapılamaz. */
 @RestController
 @RequestMapping("/api/v1/conversations")
 public class ConversationController {
@@ -22,11 +35,17 @@ public class ConversationController {
     }
 
     @GetMapping
-    public List<ConversationResponse> list(@AuthenticationPrincipal AuthenticatedUser user) {
-        return messagingService.listConversations(user.id());
+    public ConversationPage list(@RequestParam(required = false) String cursor,
+                                 @RequestParam(defaultValue = "30") int limit,
+                                 @AuthenticationPrincipal AuthenticatedUser user) {
+        return messagingService.listConversations(user.id(), cursor, limit);
     }
 
-    /** Oluşturan kişi her zaman katılımcıdır; başkaları adına sohbet açılamaz. */
+    @GetMapping("/{conversationId}")
+    public ConversationResponse get(@PathVariable String conversationId, @AuthenticationPrincipal AuthenticatedUser user) {
+        return messagingService.getConversation(conversationId, user.id());
+    }
+
     @PostMapping("/direct")
     public ConversationResponse openDirect(@Valid @RequestBody CreateDirectConversationRequest request,
                                            @AuthenticationPrincipal AuthenticatedUser user) {
@@ -40,15 +59,17 @@ public class ConversationController {
                 .body(messagingService.createGroup(user.id(), request.name(), request.participantIds()));
     }
 
+    /** {@code before}: geriye kaydırma (yeniden eskiye); {@code after}: yeniden bağlanınca senkron (eskiden yeniye). */
     @GetMapping("/{conversationId}/messages")
     public List<MessageResponse> history(@PathVariable String conversationId,
-                                         @RequestParam(required = false) String before,
+                                         @RequestParam(required = false) Long before,
+                                         @RequestParam(required = false) Long after,
                                          @RequestParam(defaultValue = "30") int limit,
                                          @AuthenticationPrincipal AuthenticatedUser user) {
-        return messagingService.getHistory(conversationId, user.id(), before, limit);
+        return messagingService.getHistory(conversationId, user.id(), before, after, limit);
     }
 
-    /** WebSocket bağlantısı yokken (ör. kurumsal proxy) REST ile gönderim. */
+    /** WebSocket kullanılamadığında (ör. kurumsal proxy) REST ile gönderim; aynı idempotentlik ve kota. */
     @PostMapping("/{conversationId}/messages")
     public ResponseEntity<MessageResponse> send(@PathVariable String conversationId,
                                                 @Valid @RequestBody SendRestMessageRequest request,
@@ -59,8 +80,9 @@ public class ConversationController {
 
     @PostMapping("/{conversationId}/read")
     public ResponseEntity<Void> markRead(@PathVariable String conversationId,
+                                         @Valid @RequestBody(required = false) ReadRequest request,
                                          @AuthenticationPrincipal AuthenticatedUser user) {
-        messagingService.markRead(conversationId, user.id());
+        messagingService.markRead(conversationId, user.id(), request == null ? null : request.seq());
         return ResponseEntity.noContent().build();
     }
 }

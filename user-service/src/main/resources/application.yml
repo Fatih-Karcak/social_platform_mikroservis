@@ -27,11 +27,25 @@ spring:
     locations: classpath:db/migration
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      # Tüketicinin önceden otomatik oluşturduğu topic'in ayarları (ör. compact) da uygulanır
+      modify-topic-configs: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2s
+
+outbox:
+  enabled: true
 
 security:
   jwt:
-    # Production'da mutlaka JWT_SECRET ortam değişkeni ile değiştirin (en az 32 byte, rastgele)
-    secret: ${JWT_SECRET:dev-only-secret-change-me-please-0123456789abcdef}
+    # ES256 anahtarları (Base64 DER). Üretmek için: scripts/generate-env.sh
+    # Private key YALNIZCA bu servise verilir; public-keys virgülle ayrılır, ilki aktif imzalama anahtarının eşidir.
+    private-key: ${JWT_PRIVATE_KEY:}
+    public-keys: ${JWT_PUBLIC_KEYS:}
     access-ttl-seconds: ${JWT_ACCESS_TTL_SECONDS:900}
   refresh-token:
     ttl: ${REFRESH_TOKEN_TTL:P30D}

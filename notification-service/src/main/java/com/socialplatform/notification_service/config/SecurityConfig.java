@@ -1,6 +1,6 @@
 package com.socialplatform.notification_service.config;
 
-import com.socialplatform.notification_service.security.JwtAuthenticationFilter;
+import com.socialplatform.common.security.JwtAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;

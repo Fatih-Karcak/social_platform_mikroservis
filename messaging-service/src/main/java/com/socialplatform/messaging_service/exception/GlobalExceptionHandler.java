@@ -17,10 +17,19 @@ public class GlobalExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     // Varlığını sızdırmamak için "katılımcı değilsiniz" de 404 döner
-    @ExceptionHandler({MessagingExceptions.NotFoundException.class, MessagingExceptions.ForbiddenException.class,
-            NoResourceFoundException.class})
+    @ExceptionHandler({MessagingExceptions.NotFoundException.class, NoResourceFoundException.class})
     public ProblemDetail notFound() {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, "Sohbet bulunamadı");
+    }
+
+    @ExceptionHandler(MessagingExceptions.UnknownUserException.class)
+    public ProblemDetail unknownUser(MessagingExceptions.UnknownUserException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(MessagingExceptions.RateLimitedException.class)
+    public ProblemDetail rateLimited(MessagingExceptions.RateLimitedException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
     }
 
     @ExceptionHandler({MessagingExceptions.BadRequestException.class, MethodArgumentNotValidException.class,
