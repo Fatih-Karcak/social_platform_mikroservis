@@ -15,6 +15,8 @@
 
 	<properties>
 		<java.version>25</java.version>
+		<!-- CVE-2026-54291 (SCRAM-SHA-256-PLUS düşürme): Boot'un yönettiği 42.7.11 yerine düzeltilmiş sürüm -->
+		<postgresql.version>42.7.12</postgresql.version>
 		<!-- Eureka Server ile tam uyum için Spring Cloud sürümü eklendi -->
 		<spring-cloud.version>2025.1.2</spring-cloud.version>
 	</properties>
@@ -83,7 +85,8 @@
 		<dependency>
 			<groupId>io.minio</groupId>
 			<artifactId>minio</artifactId>
-			<version>8.5.17</version>
+			<!-- 8.6.0: CVE-2025-59952 düzeltmesi -->
+			<version>8.6.0</version>
 		</dependency>
 		<dependency>
 			<groupId>net.coobird</groupId>
