@@ -39,6 +39,7 @@ public abstract class MessagingTestSupport {
         registry.add("eureka.client.enabled", () -> "false");
         registry.add("messaging.rate-limit.messages", () -> "1000");
         registry.add("messaging.relay.interval-ms", () -> "100");
+        registry.add("realtime.revocation-check-interval", () -> "PT0S");
     }
 
     private static KeyPair keyPair() {

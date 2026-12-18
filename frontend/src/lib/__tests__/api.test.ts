@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, refreshSession, tokenStore } from '../api'
+import { api, ApiError, refreshSession, tokenExpiresWithin, tokenStore } from '../api'
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -56,5 +56,21 @@ describe('api', () => {
     const err = await api('/x', { auth: false }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect(err).toMatchObject({ status: 400, message: 'Geçersiz', fieldErrors: { username: 'kısa' } })
+  })
+})
+
+describe('tokenExpiresWithin', () => {
+  const tokenWithExp = (exp: number) => `h.${btoa(JSON.stringify({ exp })).replace(/=+$/, '')}.s`
+
+  it('exp alanına göre karar verir', () => {
+    const now = 1_000_000_000_000
+    expect(tokenExpiresWithin(tokenWithExp(now / 1000 + 600), 30, now)).toBe(false)
+    expect(tokenExpiresWithin(tokenWithExp(now / 1000 + 10), 30, now)).toBe(true)
+  })
+
+  it('bozuk veya eksik token her zaman yenilenmeli sayılır', () => {
+    expect(tokenExpiresWithin(null, 30)).toBe(true)
+    expect(tokenExpiresWithin('junk', 30)).toBe(true)
+    expect(tokenExpiresWithin('a.!!!.c', 30)).toBe(true)
   })
 })

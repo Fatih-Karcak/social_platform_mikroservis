@@ -1,4 +1,4 @@
-# Tüm platform tek komutla:  cp .env.example .env && docker compose up -d --build
+# Tüm platform tek komutla:  ./scripts/generate-env.sh && docker compose up -d --build
 # Dışarıya yalnızca web (nginx) açılır; API ve WebSocket aynı origin üzerinden /api ve /ws ile vekillenir.
 # Yönetim araçları için:  docker compose --profile tools up -d
 
@@ -10,7 +10,10 @@ x-java-service: &java-service
       condition: service_healthy
 
 x-common-env: &common-env
-  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET .env dosyasında tanımlanmalı}
+  # Yalnızca PUBLIC anahtar(lar): servisler token doğrular ama üretemez. Rotasyonda virgülle yeni anahtar eklenir.
+  JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?JWT_PUBLIC_KEYS .env dosyasında tanımlanmalı (scripts/generate-env.sh)}
+  # JSON (ECS) loglar: merkezi log sistemine doğrudan alınabilir
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
   EUREKA_URL: http://eureka-server:8761/eureka
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
@@ -118,18 +121,18 @@ services:
   # ------------------------------------------------------------------ servisler
   eureka-server:
     build:
-      context: ./eureka-server
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8761 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: eureka-server, PORT: 8761 }
     restart: unless-stopped
     networks: [backend]
 
   api-gateway:
     <<: *java-service
     build:
-      context: ./api-gateway
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8080 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: api-gateway, PORT: 8080 }
     environment:
       <<: *common-env
       REDIS_HOST: redis
@@ -143,14 +146,18 @@ services:
   user-service:
     <<: *java-service
     build:
-      context: ./user-service
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8081 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: user-service, PORT: 8081 }
     environment:
       <<: *common-env
       DB_URL: jdbc:postgresql://postgres:5432/social_platform_users
       DB_USERNAME: ${USER_DB_USER:-user_service}
       DB_PASSWORD: ${USER_DB_PASSWORD}
+      # İmzalama anahtarı YALNIZCA user-service'te bulunur
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY .env dosyasında tanımlanmalı}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
       JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-900}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-P30D}
       REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
@@ -158,13 +165,14 @@ services:
       eureka-server: { condition: service_healthy }
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   feed-service:
     <<: *java-service
     build:
-      context: ./feed-service
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8083 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: feed-service, PORT: 8083 }
     environment:
       <<: *common-env
       DB_URL: jdbc:postgresql://postgres:5432/social_platform_feed
@@ -178,9 +186,9 @@ services:
   media-service:
     <<: *java-service
     build:
-      context: ./media-service
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8085 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: media-service, PORT: 8085 }
     environment:
       <<: *common-env
       DB_URL: jdbc:postgresql://postgres:5432/social_platform_media
@@ -198,30 +206,36 @@ services:
   messaging-service:
     <<: *java-service
     build:
-      context: ./messaging-service
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8082 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: messaging-service, PORT: 8082 }
     environment:
       <<: *common-env
       MONGODB_URI: mongodb://${MESSAGING_DB_USER:-messaging_service}:${MESSAGING_DB_PASSWORD}@mongo:27017/social_platform_messaging?authSource=social_platform_messaging
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
     depends_on:
       eureka-server: { condition: service_healthy }
       mongo: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   notification-service:
     <<: *java-service
     build:
-      context: ./notification-service
-      dockerfile: ../docker/service.Dockerfile
-      args: { PORT: 8084 }
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: notification-service, PORT: 8084 }
     environment:
       <<: *common-env
       MONGODB_URI: mongodb://${NOTIFICATION_DB_USER:-notification_service}:${NOTIFICATION_DB_PASSWORD}@mongo:27017/social_platform_notifications?authSource=social_platform_notifications
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
     depends_on:
       eureka-server: { condition: service_healthy }
       mongo: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   web:
     build: ./frontend

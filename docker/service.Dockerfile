@@ -1,15 +1,26 @@
 # syntax=docker/dockerfile:1.7
-# Tüm Spring Boot servisleri için ortak, çok aşamalı imaj.
-# Kullanım: docker build -f docker/service.Dockerfile --build-arg PORT=8081 user-service
+# Tüm Spring Boot servisleri için ortak, çok aşamalı imaj. Bağlam depo köküdür (servisler platform-common'a bağlı).
+# Kullanım: docker build -f docker/service.Dockerfile --build-arg SERVICE=user-service --build-arg PORT=8081 .
 
 FROM maven:3.9-eclipse-temurin-25 AS build
+ARG SERVICE
 WORKDIR /src
+# Reactor tüm modül pom'larını okur; kaynak olarak yalnızca platform-common ve hedef servis kopyalanır
 COPY pom.xml .
-# Bağımlılıklar ayrı katmanda: yalnızca pom değiştiğinde yeniden indirilir
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline
-COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package \
- && cp target/*.jar app.jar \
+COPY platform-common/pom.xml platform-common/
+COPY eureka-server/pom.xml eureka-server/
+COPY api-gateway/pom.xml api-gateway/
+COPY user-service/pom.xml user-service/
+COPY feed-service/pom.xml feed-service/
+COPY media-service/pom.xml media-service/
+COPY messaging-service/pom.xml messaging-service/
+COPY notification-service/pom.xml notification-service/
+COPY platform-common/src platform-common/src
+COPY ${SERVICE}/src ${SERVICE}/src
+# Testler CI'da (mvn verify) koşar; imaj derlemesi yalnızca paketler. ~/.m2 önbelleği derlemeler arasında korunur.
+RUN --mount=type=cache,target=/root/.m2 test -n "${SERVICE}" \
+ && mvn -B -q -DskipTests -pl "${SERVICE}" -am package \
+ && cp "${SERVICE}"/target/*.jar app.jar \
  && java -Djarmode=tools -jar app.jar extract --layers --launcher --destination /layers
 
 FROM eclipse-temurin:25-jre-alpine

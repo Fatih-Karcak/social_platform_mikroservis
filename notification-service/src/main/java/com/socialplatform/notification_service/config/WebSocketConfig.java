@@ -44,6 +44,12 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         registration.interceptors(authInterceptor);
     }
 
+    /** Yalnızca dinleyen oturumlar da token süresi dolunca/iptal edilince push almayı bırakır. */
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        registration.interceptors(authInterceptor.outbound());
+    }
+
     @Override
     public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
         registration.setMessageSizeLimit(4 * 1024)        // istemci yalnızca CONNECT/SUBSCRIBE gönderir

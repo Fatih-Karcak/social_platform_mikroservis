@@ -1,0 +1,10 @@
+# Servis imajları depo kökünü bağlam olarak kullanır: gereksiz ve gizli dosyalar gönderilmez
+.git
+.github
+.env
+.env.*
+**/target
+**/node_modules
+frontend
+backups
+*.log

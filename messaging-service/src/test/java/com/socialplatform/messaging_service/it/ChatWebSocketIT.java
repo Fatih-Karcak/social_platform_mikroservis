@@ -38,6 +38,7 @@ class ChatWebSocketIT extends MessagingTestSupport {
     @LocalServerPort int port;
     @Autowired MongoTemplate mongo;
     @Autowired MessagingService service;
+    @Autowired com.socialplatform.common.security.TokenRevocationStore revocations;
     private final List<StompSession> sessions = new ArrayList<>();
 
     @AfterEach
@@ -150,6 +151,29 @@ class ChatWebSocketIT extends MessagingTestSupport {
 
         service.sendMessage(victim, cid, "özel", null);
         assertThat(stolen.poll(2, TimeUnit.SECONDS)).isNull();
+    }
+
+    /**
+     * Güvenlik regresyonu: önceden yalnızca dinleyen (frame göndermeyen) bir oturum, "tüm cihazlardan çıkış"
+     * veya token süresi dolduktan sonra da mesaj almaya devam ediyordu.
+     */
+    @Test
+    void listeningSessionIsClosedAfterLogoutAll() throws Exception {
+        var sender = newUser("sender");
+        var victim = newUser("stolen-device");
+        String cid = service.openDirect(sender.id(), victim.id()).id();
+        StompSession stolenDevice = connect(victim);
+        var inbox = subscribe(stolenDevice, "/user/queue/messages");
+
+        service.sendMessage(sender, cid, "önce", null);
+        assertThat(inbox.poll(5, TimeUnit.SECONDS)).contains("önce");
+
+        revocations.revokeAllIssuedBefore(victim.id(), java.time.Instant.now(), java.time.Duration.ofMinutes(16));
+        service.sendMessage(sender, cid, "sonra", null);
+
+        assertThat(inbox.poll(2, TimeUnit.SECONDS)).isNull();
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+                .until(() -> !stolenDevice.isConnected());
     }
 
     @Test

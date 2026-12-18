@@ -5,6 +5,7 @@ import com.socialplatform.common.security.JwtVerifier;
 import com.socialplatform.common.security.RedisTokenRevocationStore;
 import com.socialplatform.common.security.StompAuthChannelInterceptor;
 import com.socialplatform.common.security.TokenRevocationStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
@@ -16,6 +17,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -34,10 +36,11 @@ public class RealtimeConfig {
 
     /** İstemci yalnızca kendi kuyruğuna abone olabilir; bu serviste uygulama hedefi yoktur (SEND tamamen kapalı). */
     @Bean
-    public StompAuthChannelInterceptor stompAuthChannelInterceptor(JwtVerifier verifier,
-                                                                   TokenRevocationStore revocations, Clock clock) {
+    public StompAuthChannelInterceptor stompAuthChannelInterceptor(
+            JwtVerifier verifier, TokenRevocationStore revocations, Clock clock,
+            @Value("${realtime.revocation-check-interval:PT15S}") Duration revocationCheckInterval) {
         return new StompAuthChannelInterceptor(verifier, Optional.of(revocations), clock,
-                List.of("/user/queue/"), List.of());
+                List.of("/user/queue/"), List.of(), revocationCheckInterval);
     }
 
     @Bean

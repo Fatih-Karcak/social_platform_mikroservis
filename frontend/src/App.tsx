@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router'
+import { RouteErrorPage } from './components/ErrorBoundary'
 import { Layout } from './components/Layout'
 import { CenteredSpinner, EmptyState } from './components/ui'
 import { useAuth } from './lib/auth-context'
@@ -25,23 +26,30 @@ function RequireAuth() {
 const page = (node: ReactNode) => <Suspense fallback={<CenteredSpinner />}>{node}</Suspense>
 
 const router = createBrowserRouter([
-  { path: '/login', element: <LoginPage /> },
-  { path: '/register', element: <RegisterPage /> },
+  { path: '/login', element: <LoginPage />, errorElement: <RouteErrorPage /> },
+  { path: '/register', element: <RegisterPage />, errorElement: <RouteErrorPage /> },
   {
     element: <RequireAuth />,
+    errorElement: <RouteErrorPage />,
     children: [
       {
         element: <Layout />,
         children: [
-          { index: true, element: <FeedPage /> },
-          { path: 'p/:postId', element: page(<PostPage />) },
-          { path: 'u/:username', element: page(<ProfilePage />) },
-          { path: 'search', element: page(<SearchPage />) },
-          { path: 'messages', element: page(<MessagesPage />) },
-          { path: 'messages/:conversationId', element: page(<MessagesPage />) },
-          { path: 'notifications', element: page(<NotificationsPage />) },
-          { path: 'settings', element: page(<SettingsPage />) },
-          { path: '*', element: <EmptyState title="Sayfa bulunamadı" /> },
+          {
+            // Sayfa hatası yalnızca içerik alanını değiştirir; menü ve gerçek zamanlı bağlantı ayakta kalır
+            errorElement: <RouteErrorPage />,
+            children: [
+              { index: true, element: <FeedPage /> },
+              { path: 'p/:postId', element: page(<PostPage />) },
+              { path: 'u/:username', element: page(<ProfilePage />) },
+              { path: 'search', element: page(<SearchPage />) },
+              { path: 'messages', element: page(<MessagesPage />) },
+              { path: 'messages/:conversationId', element: page(<MessagesPage />) },
+              { path: 'notifications', element: page(<NotificationsPage />) },
+              { path: 'settings', element: page(<SettingsPage />) },
+              { path: '*', element: <EmptyState title="Sayfa bulunamadı" /> },
+            ],
+          },
         ],
       },
     ],

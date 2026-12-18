@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from 'react-router'
 import { useAuth, useCurrentUser } from '../lib/auth-context'
+import { allConversations } from '../lib/chat-cache'
 import { useConversations, useUnreadNotificationCount } from '../lib/queries'
 import { Avatar } from './Avatar'
 import { BellIcon, HomeIcon, MailIcon, SearchIcon, SettingsIcon, UserIcon } from './icons'
@@ -18,7 +19,7 @@ function Nav() {
   const me = useCurrentUser()
   const { data: unreadNotifications = 0 } = useUnreadNotificationCount()
   const { data: conversations } = useConversations()
-  const unreadMessages = conversations?.reduce((sum, c) => sum + c.unreadCount, 0) ?? 0
+  const unreadMessages = allConversations(conversations).reduce((sum, c) => sum + c.unreadCount, 0)
 
   const items = [
     { to: '/', label: 'Ana sayfa', icon: <HomeIcon />, end: true },

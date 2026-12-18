@@ -7,11 +7,19 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { api } from './api'
+import {
+  allConversations,
+  applyReceipt,
+  chatKeys,
+  updateConversation,
+  type ConversationPages,
+} from './chat-cache'
 import type {
   AppNotification,
   ChatMessage,
   Comment,
   Conversation,
+  ConversationPage,
   CursorPage,
   MediaAsset,
   PagedModel,
@@ -30,8 +38,6 @@ export const keys = {
   me: ['me'] as const,
   search: (q: string) => ['user-search', q] as const,
   usersByIds: (ids: string[]) => ['users', [...ids].sort().join(',')] as const,
-  conversations: ['conversations'] as const,
-  messages: (conversationId: string) => ['messages', conversationId] as const,
   notifications: ['notifications'] as const,
   unread: ['notifications', 'unread'] as const,
 }
@@ -248,54 +254,60 @@ export function useUsersByIds(ids: string[]) {
 
 // ---------- Mesajlaşma ----------
 
+const MESSAGE_PAGE = 30
+
 export function useConversations() {
-  return useQuery({
-    queryKey: keys.conversations,
-    queryFn: ({ signal }) => api<Conversation[]>('/api/v1/conversations', { signal }),
-  })
-}
-
-export function useMessages(conversationId: string | undefined) {
   return useInfiniteQuery({
-    queryKey: keys.messages(conversationId ?? ''),
-    enabled: !!conversationId,
+    queryKey: chatKeys.conversations,
     queryFn: ({ pageParam, signal }) =>
-      api<ChatMessage[]>(`/api/v1/conversations/${conversationId}/messages${qs({ before: pageParam, limit: 30 })}`, {
-        signal,
-      }),
+      api<ConversationPage>(`/api/v1/conversations${qs({ cursor: pageParam, limit: 30 })}`, { signal }),
     initialPageParam: null as string | null,
-    getNextPageParam: (last) => (last.length < 30 ? null : (last[last.length - 1]?.id ?? null)),
+    getNextPageParam: (last) => last.nextCursor,
   })
 }
 
-/** Gelen/gönderilen mesajı önbelleğe ekler; clientMessageId ile iyimser kopyayı değiştirir (çift görünmez). */
-export function upsertMessage(qc: QueryClient, message: ChatMessage) {
-  qc.setQueryData<InfiniteData<ChatMessage[]>>(keys.messages(message.conversationId), (data) => {
-    if (!data) return data
-    const exists = data.pages.some((p) =>
-      p.some((m) => m.id === message.id || (!!message.clientMessageId && m.clientMessageId === message.clientMessageId)),
+/** Tek sohbet: listenin ilk sayfasında olmasa bile (ör. doğrudan bağlantıyla açılan eski sohbet) çalışır. */
+export function useConversation(conversationId: string) {
+  const qc = useQueryClient()
+  return useQuery({
+    queryKey: chatKeys.conversation(conversationId),
+    queryFn: ({ signal }) => api<Conversation>(`/api/v1/conversations/${conversationId}`, { signal }),
+    initialData: () =>
+      allConversations(qc.getQueryData<ConversationPages>(chatKeys.conversations)).find((c) => c.id === conversationId),
+    initialDataUpdatedAt: () => qc.getQueryState(chatKeys.conversations)?.dataUpdatedAt,
+  })
+}
+
+export function useMessages(conversationId: string) {
+  return useInfiniteQuery({
+    queryKey: chatKeys.messages(conversationId),
+    queryFn: ({ pageParam, signal }) =>
+      api<ChatMessage[]>(
+        `/api/v1/conversations/${conversationId}/messages${qs({ before: pageParam, limit: MESSAGE_PAGE })}`,
+        { signal },
+      ),
+    initialPageParam: null as number | null,
+    // Sunucu yeniden eskiye döner: sonraki sayfa, bu sayfadaki en eski sıranın öncesidir
+    getNextPageParam: (last) => (last.length < MESSAGE_PAGE ? null : (last[last.length - 1]?.seq ?? null)),
+    // Canlı olaylar önbelleği güncel tutar; odak değişiminde tüm sayfaları yeniden çekmek gereksiz
+    staleTime: Infinity,
+  })
+}
+
+/** Yeniden bağlanınca kaçırılan mesajları {@code after} ile sırayla çeker (sayfa sayfa, boşluk kalmaz). */
+export async function fetchMessagesAfter(conversationId: string, afterSeq: number): Promise<ChatMessage[]> {
+  const result: ChatMessage[] = []
+  let cursor = afterSeq
+  for (let i = 0; i < 20; i++) {
+    const page = await api<ChatMessage[]>(
+      `/api/v1/conversations/${conversationId}/messages${qs({ after: cursor, limit: 100 })}`,
     )
-    if (exists) {
-      return {
-        ...data,
-        pages: data.pages.map((p) =>
-          p.map((m) =>
-            m.id === message.id || (!!message.clientMessageId && m.clientMessageId === message.clientMessageId)
-              ? message
-              : m,
-          ),
-        ),
-      }
-    }
-    const [first = [], ...rest] = data.pages
-    return { ...data, pages: [[message, ...first], ...rest] }
-  })
-}
-
-export function removeMessage(qc: QueryClient, conversationId: string, clientMessageId: string) {
-  qc.setQueryData<InfiniteData<ChatMessage[]>>(keys.messages(conversationId), (data) =>
-    data ? { ...data, pages: data.pages.map((p) => p.filter((m) => m.clientMessageId !== clientMessageId)) } : data,
-  )
+    result.push(...page)
+    const last = page[page.length - 1]
+    if (page.length < 100 || last?.seq === undefined) break
+    cursor = last.seq
+  }
+  return result
 }
 
 export function useOpenDirect() {
@@ -303,19 +315,25 @@ export function useOpenDirect() {
   return useMutation({
     mutationFn: (participantId: string) =>
       api<Conversation>('/api/v1/conversations/direct', { method: 'POST', body: { participantId } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.conversations }),
+    onSuccess: (c) => {
+      qc.setQueryData(chatKeys.conversation(c.id), c)
+      void qc.invalidateQueries({ queryKey: chatKeys.conversations })
+    },
   })
 }
 
-export function useMarkConversationRead() {
+/** "Bu sıraya kadar okudum". Sunucu değeri yalnızca ileri taşır; diğer cihazlarıma ve karşı tarafa receipt gider. */
+export function useMarkConversationRead(conversationId: string, meId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (conversationId: string) =>
-      api<void>(`/api/v1/conversations/${conversationId}/read`, { method: 'POST' }),
-    onSuccess: (_d, conversationId) =>
-      qc.setQueryData<Conversation[]>(keys.conversations, (list) =>
-        list?.map((c) => (c.id === conversationId ? { ...c, unreadCount: 0 } : c)),
-      ),
+    mutationFn: (seq: number) =>
+      api<void>(`/api/v1/conversations/${conversationId}/read`, { method: 'POST', body: { seq } }),
+    onSuccess: (_d, seq) =>
+      updateConversation(qc, conversationId, (c) => applyReceipt(c, {
+        userId: meId,
+        readSeq: seq,
+        deliveredSeq: seq,
+      }, meId)),
   })
 }
 

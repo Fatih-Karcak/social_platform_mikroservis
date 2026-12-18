@@ -40,9 +40,31 @@ class TokenStore {
 
 export const tokenStore = new TokenStore()
 
+/**
+ * Token'ın {@code exp} alanına göre süresi {@code seconds} içinde doluyor mu? İmza burada doğrulanmaz
+ * (bu yalnızca istemci tarafı bir zamanlama ipucudur; yetkilendirme kararını sunucu verir).
+ */
+export function tokenExpiresWithin(token: string | null, seconds: number, now: number = Date.now()): boolean {
+  if (!token) return true
+  try {
+    const payload = token.split('.')[1]
+    if (!payload) return true
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '='))
+    const exp = (JSON.parse(json) as { exp?: unknown }).exp
+    return typeof exp !== 'number' || exp * 1000 - now < seconds * 1000
+  } catch {
+    return true
+  }
+}
+
 let onSessionExpired: (() => void) | null = null
 export function setSessionExpiredHandler(handler: (() => void) | null): void {
   onSessionExpired = handler
+}
+
+/** Oturum yenilenemediğinde (ör. "tüm cihazlardan çıkış") uygulamayı giriş ekranına döndürür. */
+export function notifySessionExpired(): void {
+  onSessionExpired?.()
 }
 
 const CSRF_HEADER = { 'X-Requested-With': 'XMLHttpRequest' } as const

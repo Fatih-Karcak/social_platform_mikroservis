@@ -1,23 +1,40 @@
-import { Client, type IMessage, type StompSubscription } from '@stomp/stompjs'
-import { refreshSession, tokenStore } from './api'
+import { Client, type IMessage } from '@stomp/stompjs'
+import { notifySessionExpired, refreshSession, tokenExpiresWithin, tokenStore } from './api'
 
 export interface Subscription {
   destination: string
   onMessage: (body: unknown) => void
 }
 
+export interface StompCallbacks {
+  /** Bağlantı durumu (arayüzde "yeniden bağlanıyor" göstergesi için). */
+  onStatus?: (connected: boolean) => void
+  /**
+   * Her başarılı bağlantıda çağrılır; {@code reconnected} true ise önceki bağlantı kopmuştu ve
+   * aradaki olaylar kaçırılmış olabilir: çağıran REST ile senkronlamalıdır.
+   */
+  onConnected?: (reconnected: boolean) => void
+}
+
+/** Sunucunun süresi dolmuş/iptal edilmiş oturumu kapatırken gönderdiği ERROR mesajı. */
+export const SESSION_EXPIRED = 'SESSION_EXPIRED'
+
 /**
  * Kimliği doğrulanmış STOMP istemcisi oluşturur.
  * - JWT, URL yerine CONNECT frame'inin Authorization header'ında gönderilir.
- * - Her (yeniden) bağlanmadan önce token tazelenir; bağlantı koparsa üstel geri çekilmeyle tekrar dener.
+ * - Her (yeniden) bağlanmadan önce token'ın en az 30 sn geçerli olduğu kontrol edilir, değilse tazelenir.
+ * - Sunucu oturumu reddederse (süre doldu, "tüm cihazlardan çıkış") sonraki denemede token zorla tazelenir;
+ *   tazelenemiyorsa oturum sonlandırılır (sonsuz yeniden bağlanma döngüsü olmaz).
+ * - Bağlantı koparsa üstel geri çekilmeyle tekrar dener.
  */
 export function createStompClient(
   path: '/ws/chat' | '/ws/notifications',
   subscriptions: Subscription[],
-  onStatus?: (connected: boolean) => void,
+  callbacks: StompCallbacks = {},
 ): Client {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  const subs: StompSubscription[] = []
+  let forceRefresh = false
+  let connectedBefore = false
 
   const client: Client = new Client({
     brokerURL: `${scheme}://${window.location.host}${path}`,
@@ -28,32 +45,39 @@ export function createStompClient(
     heartbeatOutgoing: 10_000,
     beforeConnect: async () => {
       let token = tokenStore.get()
-      if (!token) token = (await refreshSession())?.accessToken ?? null
-      if (!token) {
-        await client.deactivate()
-        return
+      if (forceRefresh || tokenExpiresWithin(token, 30)) {
+        forceRefresh = false
+        token = (await refreshSession())?.accessToken ?? null
+        if (!token) {
+          await client.deactivate()
+          notifySessionExpired()
+          return
+        }
       }
       client.connectHeaders = { Authorization: `Bearer ${token}` }
     },
     onConnect: () => {
-      onStatus?.(true)
-      subs.length = 0
+      callbacks.onStatus?.(true)
       for (const s of subscriptions) {
-        subs.push(
-          client.subscribe(s.destination, (msg: IMessage) => {
-            try {
-              s.onMessage(JSON.parse(msg.body))
-            } catch {
-              /* bozuk mesaj yok sayılır */
-            }
-          }),
-        )
+        client.subscribe(s.destination, (msg: IMessage) => {
+          let body: unknown
+          try {
+            body = JSON.parse(msg.body)
+          } catch {
+            return // bozuk mesaj yok sayılır
+          }
+          s.onMessage(body)
+        })
       }
+      callbacks.onConnected?.(connectedBefore)
+      connectedBefore = true
     },
-    onWebSocketClose: () => onStatus?.(false),
-    onStompError: async () => {
-      // Genellikle süresi dolmuş token: bir sonraki denemede beforeConnect yenisini alır
-      onStatus?.(false)
+    onWebSocketClose: () => callbacks.onStatus?.(false),
+    onStompError: (frame) => {
+      // CONNECT reddi veya oturum süresi doldu: bir sonraki denemede yeni token alınır
+      const message = frame.headers.message ?? ''
+      if (message.includes(SESSION_EXPIRED) || message.toLowerCase().includes('kimlik')) forceRefresh = true
+      callbacks.onStatus?.(false)
     },
   })
   return client

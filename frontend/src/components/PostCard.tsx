@@ -94,7 +94,6 @@ export function PostCard({ post, linkToDetail = true }: { post: Post; linkToDeta
           <button
             type="button"
             aria-pressed={post.likedByCurrentUser}
-            aria-label={post.likedByCurrentUser ? 'Beğeniyi geri al' : 'Beğen'}
             onClick={(e) => {
               e.stopPropagation()
               like.mutate({ post }, { onError: (err) => toast.show(err.message, 'error') })
@@ -104,17 +103,19 @@ export function PostCard({ post, linkToDetail = true }: { post: Post; linkToDeta
             <span className="rounded-full p-1.5 group-hover:bg-rose-50 dark:group-hover:bg-rose-950">
               <HeartIcon filled={post.likedByCurrentUser} />
             </span>
+            {/* Erişilebilir ad görünen içerikten oluşur (WCAG 2.5.3 "Label in Name"): "Beğen 12" */}
+            <span className="sr-only">{post.likedByCurrentUser ? 'Beğeniyi geri al' : 'Beğen'} </span>
             {compactNumber(post.likeCount)}
           </button>
           <Link
             to={`/p/${post.id}`}
             onClick={(e) => e.stopPropagation()}
-            aria-label={`Yorumlar (${post.commentCount})`}
             className="group flex items-center gap-1.5 hover:text-indigo-600"
           >
             <span className="rounded-full p-1.5 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950">
               <CommentIcon />
             </span>
+            <span className="sr-only">Yorumlar </span>
             {compactNumber(post.commentCount)}
           </Link>
         </div>

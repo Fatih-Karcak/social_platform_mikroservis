@@ -61,14 +61,28 @@ export interface Conversation {
   groupName: string | null
   participantIds: string[]
   createdAt: string
-  lastMessageAt: string | null
+  lastMessageAt: string
   lastMessagePreview: string | null
+  lastSenderId: string | null
+  /** Sohbetteki en yüksek mesaj sırası; okunmamış = lastMessageSeq - kendi readSeq'im */
+  lastMessageSeq: number
   unreadCount: number
+  /** üye → okuduğu son sıra */
+  readSeq: Record<string, number>
+  /** üye → cihazına iletilen son sıra */
+  deliveredSeq: Record<string, number>
+}
+
+export interface ConversationPage {
+  items: Conversation[]
+  nextCursor: string | null
 }
 
 export interface ChatMessage {
   id: string
   conversationId: string
+  /** Sohbet içi kesin sıra (sunucu atar). İyimser mesajda henüz yoktur. */
+  seq?: number
   senderId: string
   senderUsername: string
   content: string
@@ -76,6 +90,19 @@ export interface ChatMessage {
   clientMessageId: string | null
   /** Yalnızca istemci tarafı: sunucu onayı bekleyen iyimser mesaj */
   pending?: boolean
+  /** Yalnızca istemci tarafı: gönderilemedi (tekrar denenebilir, aynı clientMessageId ile) */
+  failed?: string
+}
+
+/** /user/queue/messages üzerindeki türlendirilmiş olaylar */
+export type ChatEvent =
+  | { type: 'message'; message: ChatMessage }
+  | { type: 'receipt'; conversationId: string; userId: string; readSeq: number; deliveredSeq: number }
+  | { type: 'conversation'; conversationId: string }
+
+export interface ChatError {
+  error: string
+  clientMessageId: string | null
 }
 
 export type NotificationType = 'USER_WELCOME' | 'NEW_FOLLOWER' | 'POST_LIKED' | 'POST_COMMENTED' | 'NEW_MESSAGE'

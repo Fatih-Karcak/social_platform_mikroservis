@@ -9,7 +9,7 @@ interface Toast {
 
 const styles: Record<ToastKind, string> = {
   info: 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900',
-  success: 'bg-emerald-600 text-white',
+  success: 'bg-emerald-700 text-white', // emerald-600 beyaz metinle 4.5:1 kontrastı sağlamıyor
   error: 'bg-red-600 text-white',
 }
 
