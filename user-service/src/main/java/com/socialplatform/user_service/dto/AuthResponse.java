@@ -1,15 +1,7 @@
 package com.socialplatform.user_service.dto;
 
-import org.apache.kafka.common.protocol.types.Field;
-
-import java.util.UUID;
-
-public record AuthResponse(
-  String accessToken,
-  String refreshToken,
-  long expiresIn,
-  UUID userId,
-  String username
-
-){}
-
+/**
+ * Refresh token bilinçli olarak gövdede YOK: yalnızca HttpOnly cookie ile taşınır,
+ * böylece XSS durumunda JavaScript tarafından okunamaz.
+ */
+public record AuthResponse(String accessToken, long expiresIn, UserSummary user) {}

@@ -1,13 +1,13 @@
 package com.socialplatform.feed_service.entity;
 
 import jakarta.persistence.*;
+
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 @Entity
-@Table(name = "comments", indexes = {
-        @Index(name = "idx_comment_post", columnList = "post_id")
-})
+@Table(name = "comments")
 public class Comment {
 
     @Id
@@ -27,9 +27,9 @@ public class Comment {
     private String content;
 
     @Column(name = "created_at", nullable = false)
-    private Instant createdAt = Instant.now();
+    private Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
 
-    protected Comment(){}
+    protected Comment() {}
 
     public Comment(UUID postId, UUID authorId, String authorUsername, String content) {
         this.postId = postId;
@@ -44,12 +44,4 @@ public class Comment {
     public String getAuthorUsername() { return authorUsername; }
     public String getContent() { return content; }
     public Instant getCreatedAt() { return createdAt; }
-
-
-
-
-
-
-
-
 }

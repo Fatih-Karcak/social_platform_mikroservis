@@ -1,38 +1,47 @@
 package com.socialplatform.notification_service.controller;
-import com.socialplatform.notification_service.document.Notification;
+
+import com.socialplatform.notification_service.dto.NotificationResponse;
+import com.socialplatform.common.security.AuthenticatedUser;
 import com.socialplatform.notification_service.service.NotificationService;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
+import org.springframework.data.web.PagedModel;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
-import java.util.UUID;
 
+/** Kullanıcı kimliği her zaman doğrulanmış token'dan alınır, asla istek parametresinden değil. */
 @RestController
 @RequestMapping("/api/v1/notifications")
 public class NotificationController {
 
-    private final NotificationService notificationService;
+    private final NotificationService service;
 
-    public NotificationController(NotificationService notificationService){
-        this.notificationService=notificationService;
+    public NotificationController(NotificationService service) {
+        this.service = service;
     }
+
     @GetMapping
-    public Page<Notification> getNotifications(
-            @RequestParam UUID userId,@RequestParam(defaultValue = "0") int page,@RequestParam(defaultValue = "20") int size){
-    return notificationService.getNotifications(userId, PageRequest.of(page,size));
-
+    public PagedModel<NotificationResponse> list(@AuthenticationPrincipal AuthenticatedUser user,
+                                                 @RequestParam(defaultValue = "0") int page,
+                                                 @RequestParam(defaultValue = "20") int size) {
+        return new PagedModel<>(service.list(user.id(), page, size));
     }
+
     @GetMapping("/unread-count")
-    public Map<String,Long> getUnreadCount(@RequestParam UUID userId){
-        return Map.of("unreadCount",notificationService.getUnreadCount(userId));
+    public Map<String, Long> unreadCount(@AuthenticationPrincipal AuthenticatedUser user) {
+        return Map.of("unreadCount", service.unreadCount(user.id()));
     }
+
     @PostMapping("/{id}/read")
-    public void markAsRead(@PathVariable String id) {
-        notificationService.markAsRead(id);
+    public ResponseEntity<Void> markAsRead(@PathVariable String id, @AuthenticationPrincipal AuthenticatedUser user) {
+        return service.markAsRead(id, user.id())
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
     }
 
-
-
-
+    @PostMapping("/read-all")
+    public Map<String, Long> markAllAsRead(@AuthenticationPrincipal AuthenticatedUser user) {
+        return Map.of("updated", service.markAllAsRead(user.id()));
+    }
 }

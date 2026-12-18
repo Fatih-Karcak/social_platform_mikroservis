@@ -1,28 +1,62 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
 
 spring:
   application:
     name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   cloud:
     gateway:
-      discovery:
-        locator:
-          enabled: true   # Eureka'daki servisleri otomatik route olarak tanı (opsiyonel, manuel route'larla birlikte çalışır)
+      server:
+        webflux:
+          # Eureka'daki her servisi otomatik /{service-id}/** olarak dışarı açan locator KAPALI:
+          # aksi halde actuator gibi iç uçlar dışarıdan erişilebilir hale gelir.
+          discovery:
+            locator:
+              enabled: false
+          # Gateway 5.0.6+ WebSocket el sıkışmasında Origin'i KENDİSİ denetler (CORS'tan ayrı; boşsa yalnızca
+          # aynı origin kabul edilir). nginx arkasında Host ile Origin farklı olabildiğinden izinli origin'ler açıkça
+          # verilir. Bu liste aynı zamanda siteler arası WebSocket ele geçirmeye (CSWSH) karşı korumadır.
+          websocket:
+            allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+          globalcors:
+            cors-configurations:
+              '[/**]':
+                allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+                allowed-methods: GET,POST,PUT,PATCH,DELETE,OPTIONS
+                allowed-headers: Authorization,Content-Type,X-Requested-With
+                exposed-headers: X-Request-Id,X-RateLimit-Remaining
+                allow-credentials: true
+                max-age: 3600
+
+gateway:
+  trusted-proxies: ${GATEWAY_TRUSTED_PROXIES:0}
 
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+    # Yeni/çöken instance'lar daha hızlı fark edilsin (varsayılan 30 sn)
+    registry-fetch-interval-seconds: 5
   instance:
     prefer-ip-address: true
 
 security:
   jwt:
-    secret: ${JWT_SECRET:this-is-a-dev-only-secret-change-in-production-min-256-bits}
+    # Yalnızca PUBLIC key(ler): bu servis token doğrular ama üretemez
+    public-keys: ${JWT_PUBLIC_KEYS:}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,gateway
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

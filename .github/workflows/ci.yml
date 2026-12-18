@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Tarayıcı imajları sürüm + digest ile sabitlenir (tekrarlanabilir; etiket sonradan değiştirilemez)
+  TRIVY_IMAGE: aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46
+
+jobs:
+  backend:
+    name: backend (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [platform-common, eureka-server, api-gateway, user-service, feed-service, media-service, messaging-service, notification-service]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      # Kök reaktörden: -am ile platform-common birlikte derlenir. verify = birim (surefire) +
+      # Testcontainers entegrasyon testleri (failsafe, *IT). Runner'da Docker hazırdır.
+      - name: Unit + integration tests
+        run: mvn -B -ntp -pl ${{ matrix.module }} -am verify
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/target/surefire-reports
+            ${{ matrix.module }}/target/failsafe-reports
+          retention-days: 7
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # gitleaks tüm geçmişi tarar
+      - name: Secret scan (gitleaks, full history)
+        run: docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" git /repo --redact --no-banner
+      - name: Dependency vulnerabilities (Trivy fs; HIGH/CRITICAL that have a fix)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" "$TRIVY_IMAGE" fs --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /repo
+      - name: Dockerfile / compose misconfiguration (Trivy config)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" "$TRIVY_IMAGE" config \
+            --severity HIGH,CRITICAL --exit-code 1 /repo
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: socialci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate throwaway secrets and keys
+        run: ./scripts/generate-env.sh
+      - name: Validate compose
+        run: docker compose config -q
+      # Maven Central, paylaşımlı runner IP'lerinden imaj İÇİNDE yapılan toplu indirmeleri reddediyor (429, ardından
+      # 404). Bağımlılıklar runner'da, backend işlerinin de kullandığı actions önbelleğiyle çözülür ve imaj
+      # derlemesine "m2-seed" bağlamı olarak verilir; Dockerfile'ın kendisi değişmeden üretimdekiyle aynıdır.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Resolve Maven dependencies on the runner
+        run: mvn -B -ntp -q -DskipTests package
+      - name: Build images (production Dockerfiles, seeded, one at a time)
+        run: |
+          services=$(docker compose config --format json | jq -r '.services | to_entries[] | select(.value.build.dockerfile == "docker/service.Dockerfile") | .key')
+          {
+            echo "services:"
+            for svc in $services; do
+              echo "  $svc: { build: { additional_contexts: { m2-seed: \"$HOME/.m2/repository\" } } }"
+            done
+          } > ci-build.override.yml
+          cat ci-build.override.yml
+          for svc in $services web; do
+            echo "::group::build $svc"
+            docker compose -f docker-compose.yml -f ci-build.override.yml build "$svc"
+            echo "::endgroup::"
+          done
+      - name: Scan built images (Trivy; CRITICAL that have a fix)
+        run: |
+          # Tüm imajlar taranır, sonra başarısız olunur: ilk bulguda durmak diğer imajların bulgularını gizler.
+          failed=""
+          for svc in $(docker compose config --format json | jq -r '.services | to_entries[] | select(.value.build) | .key'); do
+            echo "::group::$svc"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache "$TRIVY_IMAGE" image \
+              --severity CRITICAL --ignore-unfixed --exit-code 1 "$COMPOSE_PROJECT_NAME-$svc" || failed="$failed $svc"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::CRITICAL vulnerabilities with a fix in:$failed"; exit 1; fi
+      - name: Start stack (waits for every health check)
+        run: docker compose up -d --wait --wait-timeout 600
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Playwright
+        working-directory: frontend
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Browser E2E + accessibility (axe)
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: http://localhost:3000
+        run: npm run e2e -- --trace off
+      - name: Backup + verified restore drill
+        run: |
+          ./scripts/backup.sh backups
+          ./scripts/verify-backup.sh "$(ls -d backups/*/ | tail -1)"
+      - name: Collect service logs
+        if: failure()
+        run: docker compose logs --no-color > compose-logs.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-diagnostics
+          path: |
+            compose-logs.txt
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 7
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

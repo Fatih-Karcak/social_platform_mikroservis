@@ -1,67 +1,54 @@
 package com.socialplatform.notification_service.consumer;
+
 import com.socialplatform.notification_service.document.Notification;
-import com.socialplatform.notification_service.dto.event.*;
+import com.socialplatform.notification_service.document.Notification.NotificationType;
+import com.socialplatform.notification_service.dto.event.Events;
 import com.socialplatform.notification_service.service.NotificationService;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-
+/**
+ * Bildirim üreten olaylar. Her bildirimin dedupKey'i (eventId + alıcı) benzersiz index'lidir:
+ * Kafka'nın at-least-once teslimi aynı bildirimi iki kez oluşturamaz.
+ * <p>{@code message.sent} artık bildirim üretmez: sohbet okunmamış sayıları messaging-service'te
+ * tutulur ve her mesaj için ayrıca bir bildirim, aynı şeyi iki ayrı rozette saydırıyordu.
+ */
 @Component
 public class NotificationEventConsumer {
-    private static final Logger log= LoggerFactory.getLogger(NotificationEventConsumer.class);
+
     private final NotificationService notificationService;
 
     public NotificationEventConsumer(NotificationService notificationService) {
         this.notificationService = notificationService;
     }
 
-    @KafkaListener(topics = "user.registered",groupId = "notification-service")
-    public void onUserRegistered(UserRegisteredEvent event){
-    log.info("user.registered alındı: {}",event.userId());
-    notificationService.createAndPush(new Notification(event.userId(),
-            Notification.NotificationType.USER_WELCOME,
-            "Aramıza hoş geldiniz,"+event.username()+"!",null,null));
+    static String dedup(Object eventId, Object recipient) {
+        return eventId == null ? null : eventId + ":" + recipient;
     }
-    @KafkaListener(topics = "post.liked",groupId = "notification-service")
-    public void onPostLiked(PostLikedEvent event){
-    // kullanıcı kendi postunu beğenirse bildirim gönderme
-        if (event.postAuthorId().equals(event.likedByUserId())) return;
-        log.info("post.liked alındı: postId={}",event.postId());
-        notificationService.createAndPush(new Notification(
-                event.postAuthorId(),
-                Notification.NotificationType.POST_LIKED,
-                event.likedByUsername()+" gönderini beğendi",
-                event.likedByUsername(),
-                event.postId().toString()
-        ));
-    }
-    @KafkaListener(topics = "post.commented", groupId = "notification-service")
-    public void onPostCommented(PostCommentedEvent event) {
-        if (event.postAuthorId().equals(event.commentAuthorId())) return;
 
-        log.info("post.commented alındı: postId={}", event.postId());
-        notificationService.createAndPush(new Notification(
-                event.postAuthorId(),
-                Notification.NotificationType.POST_COMMENTED,
-                event.commentAuthorUsername() + " yorum yaptı: " + event.commentPreview(),
-                event.commentAuthorUsername(),
-                event.postId().toString()
-        ));
+    @KafkaListener(topics = "user.registered")
+    public void onUserRegistered(Events.UserRegisteredEvent e) {
+        notificationService.createAndPush(new Notification(e.userId(), NotificationType.USER_WELCOME,
+                "Aramıza hoş geldin, " + e.username() + "!", null, null, dedup(e.eventId(), e.userId())));
     }
-    @KafkaListener(topics = "message.sent", groupId = "notification-service")
-    public void onMessageSent(MessageSentEvent event) {
-        log.info("message.sent alındı: messageId={}", event.messageId());
-        for (var recipientId : event.recipientIds()) {
-            notificationService.createAndPush(new Notification(
-                    recipientId,
-                    Notification.NotificationType.NEW_MESSAGE,
-                    event.senderUsername() + ": " + event.contentPreview(),
-                    event.senderUsername(),
-                    event.conversationId()
-            ));
+
+    @KafkaListener(topics = "post.liked")
+    public void onPostLiked(Events.PostLikedEvent e) {
+        if (e.postAuthorId().equals(e.likedByUserId())) {
+            return; // kendi gönderisini beğenene bildirim gönderilmez
         }
+        notificationService.createAndPush(new Notification(e.postAuthorId(), NotificationType.POST_LIKED,
+                e.likedByUsername() + " gönderini beğendi", e.likedByUsername(), e.postId().toString(),
+                dedup(e.eventId(), e.postAuthorId())));
+    }
 
-
-    }}
+    @KafkaListener(topics = "post.commented")
+    public void onPostCommented(Events.PostCommentedEvent e) {
+        if (e.postAuthorId().equals(e.commentAuthorId())) {
+            return;
+        }
+        notificationService.createAndPush(new Notification(e.postAuthorId(), NotificationType.POST_COMMENTED,
+                e.commentAuthorUsername() + " yorum yaptı: " + e.commentPreview(), e.commentAuthorUsername(),
+                e.postId().toString(), dedup(e.eventId(), e.postAuthorId())));
+    }
+}

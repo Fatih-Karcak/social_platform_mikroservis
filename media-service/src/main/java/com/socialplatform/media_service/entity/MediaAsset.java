@@ -40,6 +40,9 @@ public class MediaAsset {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
+    @Column(name = "status_changed_at", nullable = false)
+    private Instant statusChangedAt = Instant.now();
+
     public enum ProcessingStatus { UPLOADED, PROCESSING, READY, FAILED }
 
     protected MediaAsset() {}
@@ -62,7 +65,7 @@ public class MediaAsset {
     public String getContentType() { return contentType; }
     public long getSizeBytes() { return sizeBytes; }
     public ProcessingStatus getStatus() { return status; }
-    public void setStatus(ProcessingStatus status) { this.status = status; }
+    public void setStatus(ProcessingStatus status) { this.status = status; this.statusChangedAt = Instant.now(); }
     public Instant getCreatedAt() { return createdAt; }
 
 

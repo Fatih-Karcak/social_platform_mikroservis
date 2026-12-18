@@ -1,4 +1,5 @@
 package com.socialplatform.messaging_service.config;
+
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
 import org.bson.UuidRepresentation;
@@ -9,20 +10,27 @@ import org.springframework.data.mongodb.config.AbstractMongoClientConfiguration;
 @Configuration
 public class MongoConfig extends AbstractMongoClientConfiguration {
 
-    // application.yml dosyasındaki URI'yi buraya çekiyoruz (şifre ve kullanıcı adı dahil)
-    @Value("${spring.data.mongodb.uri}")
-    private String mongoUri;
+    private final ConnectionString connectionString;
 
+    public MongoConfig(@Value("${app.mongodb.uri}") String uri) {
+        this.connectionString = new ConnectionString(uri);
+    }
+
+    /** Veritabanı adı URI'den okunur (önceden yanlışlıkla notification DB'sine yazılıyordu). */
     @Override
     protected String getDatabaseName() {
-        // Veritabanı adınızı buraya açıkça yazıyoruz
-        return "social_platform_notifications";
+        String db = connectionString.getDatabase();
+        return db != null ? db : "social_platform_messaging";
     }
 
     @Override
     protected void configureClientSettings(MongoClientSettings.Builder builder) {
-        // Hem kimlik doğrulama ayarlarını (URI üzerinden) hem de UUID ayarını aynı anda MongoDB'ye zorluyoruz
-        builder.applyConnectionString(new ConnectionString(mongoUri))
-                .uuidRepresentation(UuidRepresentation.STANDARD);
+        builder.applyConnectionString(connectionString).uuidRepresentation(UuidRepresentation.STANDARD);
+    }
+
+    /** İndeksler {@link MongoSchemaInitializer} ile açıkça (ve veri göçünden SONRA) oluşturulur. */
+    @Override
+    protected boolean autoIndexCreation() {
+        return false;
     }
 }

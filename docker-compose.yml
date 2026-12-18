@@ -1,0 +1,278 @@
+# Tüm platform tek komutla:  ./scripts/generate-env.sh && docker compose up -d --build
+# Dışarıya yalnızca web (nginx) açılır; API ve WebSocket aynı origin üzerinden /api ve /ws ile vekillenir.
+# Yönetim araçları için:  docker compose --profile tools up -d
+
+x-java-service: &java-service
+  restart: unless-stopped
+  networks: [backend]
+  depends_on:
+    eureka-server:
+      condition: service_healthy
+
+x-common-env: &common-env
+  # Yalnızca PUBLIC anahtar(lar): servisler token doğrular ama üretemez. Rotasyonda virgülle yeni anahtar eklenir.
+  JWT_PUBLIC_KEYS: ${JWT_PUBLIC_KEYS:?JWT_PUBLIC_KEYS .env dosyasında tanımlanmalı (scripts/generate-env.sh)}
+  # JSON (ECS) loglar: merkezi log sistemine doğrudan alınabilir
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+  EUREKA_URL: http://eureka-server:8761/eureka
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+
+services:
+  # ------------------------------------------------------------------ altyapı
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?}
+      USER_DB_USER: ${USER_DB_USER:-user_service}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:?}
+      FEED_DB_USER: ${FEED_DB_USER:-feed_service}
+      FEED_DB_PASSWORD: ${FEED_DB_PASSWORD:?}
+      MEDIA_DB_USER: ${MEDIA_DB_USER:-media_service}
+      MEDIA_DB_PASSWORD: ${MEDIA_DB_PASSWORD:?}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
+      MESSAGING_DB_USER: ${MESSAGING_DB_USER:-messaging_service}
+      MESSAGING_DB_PASSWORD: ${MESSAGING_DB_PASSWORD:?}
+      NOTIFICATION_DB_USER: ${NOTIFICATION_DB_USER:-notification_service}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?}
+    volumes:
+      - mongo_data:/data/db
+      - ./docker/mongo/init-users.js:/docker-entrypoint-initdb.d/init-users.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?}", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    networks: [backend]
+
+  # KRaft modunda Kafka 4 (ZooKeeper gerekmez)
+  kafka:
+    image: apache/kafka:4.0.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    networks: [backend]
+
+  minio:
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || wget -qO- http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  # ------------------------------------------------------------------ servisler
+  eureka-server:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: eureka-server, PORT: 8761 }
+    restart: unless-stopped
+    networks: [backend]
+
+  api-gateway:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: api-gateway, PORT: 8080 }
+    environment:
+      <<: *common-env
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Önünde tek bir güvenilir vekil (nginx) var: rate-limit için gerçek istemci IP'si X-Forwarded-For'dan alınır
+      GATEWAY_TRUSTED_PROXIES: 1
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  user-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: user-service, PORT: 8081 }
+    environment:
+      <<: *common-env
+      DB_URL: jdbc:postgresql://postgres:5432/social_platform_users
+      DB_USERNAME: ${USER_DB_USER:-user_service}
+      DB_PASSWORD: ${USER_DB_PASSWORD}
+      # İmzalama anahtarı YALNIZCA user-service'te bulunur
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY .env dosyasında tanımlanmalı}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-900}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-P30D}
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  feed-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: feed-service, PORT: 8083 }
+    environment:
+      <<: *common-env
+      DB_URL: jdbc:postgresql://postgres:5432/social_platform_feed
+      DB_USERNAME: ${FEED_DB_USER:-feed_service}
+      DB_PASSWORD: ${FEED_DB_PASSWORD}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  media-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: media-service, PORT: 8085 }
+    environment:
+      <<: *common-env
+      DB_URL: jdbc:postgresql://postgres:5432/social_platform_media
+      DB_USERNAME: ${MEDIA_DB_USER:-media_service}
+      DB_PASSWORD: ${MEDIA_DB_PASSWORD}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      minio: { condition: service_healthy }
+
+  messaging-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: messaging-service, PORT: 8082 }
+    environment:
+      <<: *common-env
+      MONGODB_URI: mongodb://${MESSAGING_DB_USER:-messaging_service}:${MESSAGING_DB_PASSWORD}@mongo:27017/social_platform_messaging?authSource=social_platform_messaging
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  notification-service:
+    <<: *java-service
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+      args: { SERVICE: notification-service, PORT: 8084 }
+    environment:
+      <<: *common-env
+      MONGODB_URI: mongodb://${NOTIFICATION_DB_USER:-notification_service}:${NOTIFICATION_DB_PASSWORD}@mongo:27017/social_platform_notifications?authSource=social_platform_notifications
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    depends_on:
+      eureka-server: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3000}:8080"
+    depends_on:
+      api-gateway: { condition: service_healthy }
+    networks: [backend]
+
+  # ------------------------------------------------------------------ geliştirici araçları (yalnızca localhost'a açılır)
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    profiles: [tools]
+    ports: ["127.0.0.1:8090:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on: [kafka]
+    networks: [backend]
+
+  mongo-express:
+    image: mongo-express:latest
+    profiles: [tools]
+    ports: ["127.0.0.1:8091:8081"]
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://root:${MONGO_ROOT_PASSWORD}@mongo:27017/?authSource=admin
+      ME_CONFIG_BASICAUTH: "true"
+    depends_on: [mongo]
+    networks: [backend]
+
+volumes:
+  postgres_data:
+  mongo_data:
+  redis_data:
+  kafka_data:
+  minio_data:
+
+networks:
+  backend:

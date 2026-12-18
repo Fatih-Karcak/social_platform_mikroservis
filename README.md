@@ -1,189 +1,179 @@
-# Social Platform — Mikroservis Mimarisi
+# halka — Mikroservis Sosyal Platform
 
-Gerçek zamanlı mesajlaşma ve sosyal ağ özellikleri sunan, event-driven mikroservis mimarisiyle kurulmuş bir sosyal medya platformu. Spring Boot 4, Java 25, Kafka, Redis, MongoDB, PostgreSQL ve MinIO kullanılarak geliştirildi.
+Gönderi, beğeni, yorum, takip, gerçek zamanlı mesajlaşma ve anlık bildirim sunan; **Spring Boot 4 / Java 25** mikroservisleri ve **React 19 + TypeScript** önyüzünden oluşan, olay güdümlü (event-driven) bir sosyal platform.
 
-## İçindekiler
+- [Mimari](#mimari)
+- [Hızlı başlangıç](#hızlı-başlangıç)
+- [Geliştirme ortamı](#geliştirme-ortamı)
+- [Güvenlik modeli](#güvenlik-modeli)
+- [API](#api)
+- [Olaylar (Kafka)](#olaylar-kafka)
+- [Ölçeklenebilirlik ve doğruluk](#ölçeklenebilirlik-ve-doğruluk)
+- [Test ve CI](#test-ve-ci)
+- [İşletim, mesajlaşma ve performans belgeleri](#belgeler)
+- [Bilinen sınırlamalar / yol haritası](#bilinen-sınırlamalar--yol-haritası)
 
-- [Mimari Genel Bakış](#mimari-genel-bakış)
-- [Servisler](#servisler)
-- [Teknoloji Yığını](#teknoloji-yığını)
-- [Gereksinimler](#gereksinimler)
-- [Kurulum](#kurulum)
-- [Çalıştırma Sırası](#çalıştırma-sırası)
-- [Servis Portları](#servis-portları)
-- [API Kullanımı](#api-kullanımı)
-- [Event-Driven İletişim](#event-driven-iletişim)
-- [İzleme Araçları](#i̇zleme-araçları)
-- [Bilinen Sınırlamalar](#bilinen-sınırlamalar)
-
-## Mimari Genel Bakış
+## Mimari
 
 ```
-                          ┌─────────────────┐
-                          │   API Gateway    │  ← tüm istekler buradan girer
-                          │   (port 8080)    │
-                          └────────┬─────────┘
-                                   │
-                          ┌────────┴─────────┐
-                          │  Eureka Server    │  ← servis keşfi
-                          │   (port 8761)     │
-                          └────────┬─────────┘
-                                   │
-        ┌──────────┬──────────────┼──────────────┬──────────────┐
-        │          │              │              │              │
-   User Service  Messaging   Feed Service   Notification    Media Service
-   (port 8081)   (port 8082) (port 8083)    (port 8084)     (port 8085)
-        │             │            │              │              │
-   PostgreSQL      MongoDB    PostgreSQL       MongoDB        PostgreSQL
-   (auth/JWT)      +WebSocket   +Redis        +WebSocket      +MinIO
-        │             │            │              │              │
-        └─────────────┴────────────┴──────────────┴──────────────┘
-                                   │
-                              Apache Kafka
-                        (servisler arası event iletişimi)
+ Tarayıcı ──HTTPS──▶ web (nginx: SPA + CSP + ters vekil)        ← dışarı açılan TEK port
+                         │  /api/*  /ws/*  (aynı origin, CORS yok)
+                         ▼
+                    API Gateway ── Redis (rate limit)
+        JWT doğrulama · X-User-Id ezme · güvenlik başlıkları · X-Request-Id
+                         │ lb:// (Eureka)
+   ┌──────────────┬──────┴───────┬───────────────┬────────────────┐
+ user-service  feed-service  messaging-service  notification-svc  media-service
+ PostgreSQL    PostgreSQL    MongoDB + STOMP    MongoDB + STOMP   PostgreSQL + MinIO
+   │               ▲   │          │                  ▲                 │
+   └── user.* ─────┘   └ post.* ─────────────────────┘◀── media.processed
+                         Apache Kafka 4 (KRaft)   ·   Redis pub/sub: servisler arası gerçek zamanlı fanout
 ```
 
-Mimari, senkron (REST, Gateway üzerinden) ve asenkron (Kafka event'leri) iletişimi bir arada kullanır. Örneğin bir kullanıcı bir gönderiyi beğendiğinde, Feed Service bunu doğrudan Notification Service'e çağırmaz — bunun yerine bir `post.liked` event'i yayınlar, Notification Service bu event'i bağımsız olarak dinleyip bildirim üretir. Bu sayede servisler birbirinden gevşek bağlıdır (loosely coupled).
-
-## Servisler
-
-| Servis | Sorumluluk | Veritabanı | Öne Çıkan Özellikler |
-|---|---|---|---|
-| **Eureka Server** | Servis keşif merkezi | — | Tüm servislerin birbirini bulmasını sağlar |
-| **API Gateway** | Tek giriş noktası, JWT doğrulama, yönlendirme | — | Spring Cloud Gateway (reaktif), global JWT filtresi |
-| **User Service** | Kayıt, giriş, JWT üretimi, refresh token | PostgreSQL | Access/refresh token rotation, BCrypt, transactional outbox |
-| **Feed Service** | Gönderi, beğeni, yorum | PostgreSQL + Redis | Redis cache, optimistic locking, Kafka event üretimi |
-| **Messaging Service** | Gerçek zamanlı birebir/grup mesajlaşma | MongoDB | WebSocket/STOMP, JWT tabanlı handshake doğrulama |
-| **Notification Service** | Bildirim üretimi ve anlık iletimi | MongoDB | Kafka consumer (4 farklı event tipini dinler), WebSocket push |
-| **Media Service** | Dosya yükleme, thumbnail üretimi | PostgreSQL + MinIO | Async işleme (`@Async`), S3 uyumlu depolama |
-
-## Teknoloji Yığını
-
-- **Dil / Framework:** Java 25, Spring Boot 4.0.7, Spring Cloud 2025.1.0
-- **Mesajlaşma Altyapısı:** Apache Kafka (event-driven iletişim)
-- **Veritabanları:** PostgreSQL (User, Feed, Media), MongoDB (Messaging, Notification), Redis (Feed cache)
-- **Depolama:** MinIO (S3 uyumlu nesne depolama)
-- **Gerçek Zamanlı İletişim:** WebSocket + STOMP (Messaging, Notification)
-- **Servis Keşfi:** Netflix Eureka
-- **API Gateway:** Spring Cloud Gateway (WebFlux tabanlı, reaktif)
-- **Kimlik Doğrulama:** JWT (jjwt kütüphanesi), BCrypt
-- **Veritabanı Migrasyonu:** Flyway
-- **Container:** Docker & Docker Compose (altyapı servisleri için)
-
-## Gereksinimler
-
-- JDK 25
-- Maven 3.9+
-- Docker Desktop (altyapı servisleri için: Postgres, Kafka, MongoDB, Redis, MinIO)
-- ~7 GB boş disk alanı (Docker image'ları için)
-
-## Kurulum
-
-1. Bu repoyu klonla:
-   ```bash
-   git clone <repo-url>
-   cd social-platform
-   ```
-
-2. Altyapı servislerini ayağa kaldır:
-   ```bash
-   cd infra
-   docker compose up -d
-   ```
-   Bu komut şunları başlatır: PostgreSQL (×3, farklı portlarda), MongoDB, Redis, Kafka + Zookeeper, Kafka UI, MinIO, pgAdmin, Mongo Express.
-
-3. Her mikroservisin `application.yml` dosyasındaki `security.jwt.secret` değerinin **tüm servislerde birebir aynı** olduğundan emin ol — JWT'yi bir servis imzalar, diğerleri doğrular, secret uyuşmazsa tüm istekler `401` döner.
-
-## Çalıştırma Sırası
-
-Servisler arasında bağımlılık olduğu için belirli bir sırayla başlatılmaları gerekir:
-
-1. `infra/` → `docker compose up -d` (altyapı)
-2. `eureka-server` → çalıştır, `http://localhost:8761` açıldığından emin ol
-3. `user-service`, `messaging-service`, `feed-service`, `notification-service`, `media-service` → herhangi bir sırayla, paralel çalıştırılabilir
-4. Eureka dashboard'unda (`localhost:8761`) 5 servisin de `UP` durumda listelendiğini doğrula
-5. `api-gateway` → en son başlat
-
-Bu sıradan sonra tüm istekler `http://localhost:8080` üzerinden tek noktadan yapılabilir.
-
-## Servis Portları
-
-| Servis | Port |
-|---|---|
-| Eureka Server | 8761 |
-| API Gateway | 8080 |
-| User Service | 8081 |
-| Messaging Service | 8082 |
-| Feed Service | 8083 |
-| Notification Service | 8084 |
-| Media Service | 8085 |
-| PostgreSQL (user) | 5432 |
-| PostgreSQL (feed) | 5433 |
-| PostgreSQL (media) | 5434 |
-| MongoDB | 27017 |
-| Redis | 6379 |
-| Kafka | 9092 |
-| Kafka UI | 8090 |
-| MinIO API / Console | 9000 / 9001 |
-| pgAdmin | 5050 |
-| Mongo Express | 8091 |
-
-## API Kullanımı
-
-Tüm istekler Gateway (`http://localhost:8080`) üzerinden yapılmalıdır.
-
-**Kayıt / Giriş (JWT gerektirmez):**
-```
-POST /api/v1/auth/register
-POST /api/v1/auth/login
-POST /api/v1/auth/refresh
-```
-
-**Diğer tüm endpoint'ler `Authorization: Bearer <token>` header'ı gerektirir:**
-```
-POST   /api/v1/posts                          — gönderi oluştur
-GET    /api/v1/posts                           — feed'i getir
-POST   /api/v1/posts/{id}/like                 — beğen
-POST   /api/v1/posts/{id}/comments             — yorum yap
-GET    /api/v1/conversations/{id}/messages      — mesaj geçmişi
-GET    /api/v1/notifications?userId=...        — bildirimleri getir
-POST   /api/v1/media                           — dosya yükle (multipart/form-data)
-```
-
-**WebSocket uç noktaları (STOMP üzerinden):**
-```
-ws://localhost:8080/ws?token=<jwt>              — Messaging Service
-ws://localhost:8080/ws-notifications?token=<jwt> — Notification Service
-```
-
-## Event-Driven İletişim
-
-Servisler arası asenkron iletişim Kafka üzerinden yürür. Kullanılan topic'ler:
-
-| Topic | Yayınlayan | Dinleyen |
+| Servis | Sorumluluk | Depo |
 |---|---|---|
-| `user.registered` | User Service | Notification Service |
-| `post.created` | Feed Service | — |
-| `post.liked` | Feed Service | Notification Service |
-| `post.commented` | Feed Service | Notification Service |
-| `message.sent` | Messaging Service | Notification Service |
-| `media.processed` | Media Service | — |
+| **api-gateway** (8080) | Tek giriş noktası, JWT doğrulama, kimlik başlıklarının sunucu tarafında üretilmesi, IP/kullanıcı bazlı rate limit, güvenlik başlıkları | Redis |
+| **user-service** (8081) | Kayıt, giriş, refresh token rotation, profil, arama, takip | PostgreSQL |
+| **feed-service** (8083) | Gönderi, beğeni, yorum, “Herkes / Takip ettiklerin” akışı (keyset sayfalama) | PostgreSQL |
+| **media-service** (8085) | Görsel yükleme, doğrulama, metadata temizleme, küçük resim | PostgreSQL + MinIO |
+| **messaging-service** (8082) | Birebir / grup sohbet, okundu bilgisi, STOMP | MongoDB |
+| **notification-service** (8084) | Kafka olaylarından bildirim üretimi, anlık iletim | MongoDB |
+| **eureka-server** (8761) | Servis keşfi | — |
+| **frontend** (web) | React 19, TypeScript, TanStack Query, Tailwind 4, Vite | — |
 
-Event'ler Jackson 3 tabanlı `JacksonJsonSerializer`/`JacksonJsonDeserializer` ile serileştirilir. Servisler arası tip uyumluluğu, tam sınıf adı yerine **type mapping** (kısa takma isimler: `postLiked`, `userRegistered` vb.) ile sağlanır — böylece her servis event kayıtlarını kendi paketinde bağımsız tutabilir.
+## Hızlı başlangıç
 
-## İzleme Araçları
+Gereksinim: Docker (Compose v2).
 
-- **Kafka UI** (`localhost:8090`): Topic'leri, mesajları, consumer group'ları görsel olarak izle
-- **MinIO Console** (`localhost:9001`): Yüklenen dosyaları ve thumbnail'leri görüntüle
-- **pgAdmin** (`localhost:5050`): PostgreSQL veritabanlarını yönet
-- **Mongo Express** (`localhost:8091`): MongoDB koleksiyonlarını görüntüle/düzenle
-- **Eureka Dashboard** (`localhost:8761`): Hangi servislerin ayakta olduğunu gör
+Rastgele parolalar ve ES256 JWT anahtar çifti içeren `.env` üretin (var olan dosyanın üzerine yazmaz):
 
-## Bilinen Sınırlamalar
+```bash
+./scripts/generate-env.sh
+```
 
-Bu proje bir öğrenme/geliştirme ortamı için kurulmuştur, production'a taşınmadan önce şu noktalar ele alınmalı:
+```bash
+docker compose up -d --build --wait
+```
 
-- Event contract'ları (record'lar) her serviste ayrı ayrı kopyalanmış durumda — ortak bir `common-events` modülüne taşınması, tutarlılığı garanti altına alır.
-- Notification Service ve Messaging Service, tek instance için tasarlanmış in-memory STOMP broker'ı kullanıyor — yatay ölçekleme için RabbitMQ/Redis tabanlı external broker'a geçiş gerekir.
-- Feed Service'teki cache invalidation stratejisi (`@CacheEvict(allEntries = true)`) basit tutulmuştur, yüksek trafikte daha granüler bir invalidation stratejisi (post bazlı) gerekir.
-- JWT secret'lar `application.yml` içinde düz metin olarak tutuluyor — production'da Vault/AWS Secrets Manager gibi bir secret yönetim sistemine taşınmalı.
+Uygulama: <http://localhost:3000>. Yalnızca `web` servisi dışarıya açılır; veritabanları, Kafka, Redis ve iç servisler izole `backend` ağındadır.
+
+Yönetim araçları (yalnızca `127.0.0.1`'e bağlanır):
+
+```bash
+docker compose --profile tools up -d
+```
+
+Kafka UI: <http://127.0.0.1:8090>, Mongo Express: <http://127.0.0.1:8091>.
+
+> MinIO resmi Docker imajı yayınlamayı bıraktı; varsayılan, bakımı süren topluluk derlemesi `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` (sürüm etiketiyle sabit). İsterseniz `.env` içinde `MINIO_IMAGE` ile S3 uyumlu başka bir imaj seçebilirsiniz.
+
+## Geliştirme ortamı
+
+Altyapıyı Docker'da, servisleri IDE'den çalıştırmak için önce altyapı servislerini başlatın, sonra her servisi `mvn spring-boot:run` ile çalıştırın (varsayılan ayarlar `localhost`'u gösterir; tümü ortam değişkenleriyle değiştirilebilir):
+
+```bash
+docker compose up -d postgres mongo redis kafka minio eureka-server
+```
+
+Backend tek bir Maven reaktörüdür (`platform-common` ortak modülü + servisler). Tüm testler (birim + Docker gerektiren Testcontainers entegrasyon testleri):
+
+```bash
+mvn -B verify
+```
+
+Tek servis (ortak modülle birlikte):
+
+```bash
+mvn -B -pl messaging-service -am verify
+```
+
+Önyüz (Vite, `/api` ve `/ws` isteklerini `localhost:8080`'deki gateway'e vekiller):
+
+```bash
+cd frontend && npm ci && npm run dev
+```
+
+## Güvenlik modeli
+
+| Konu | Uygulama |
+|---|---|
+| **Access token** | 15 dk ömürlü **ES256** JWT (`kid`, `iss`, `type=access`, `jti`, 30 sn saat kayması toleransı). Özel anahtar yalnızca user-service'te; diğer servisler yalnızca public anahtarla doğrular, `kid` ile kesintisiz anahtar rotasyonu ([docs/operations.md](docs/operations.md)). `logout-all` ve refresh token yeniden kullanımı, Redis'teki "bu andan önceki token'lar geçersiz" kaydıyla mevcut access token'ları da tüm servislerde iptal eder. Tarayıcıda **yalnızca bellekte** tutulur; `localStorage` kullanılmaz, XSS ile kalıcı çalınamaz. |
+| **Refresh token** | `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie. Veritabanında yalnızca SHA-256 özeti saklanır. Her kullanımda **rotation**; iptal edilmiş bir token yeniden kullanılırsa tüm token ailesi iptal edilir (çalıntı tespiti). Eşzamanlı sekmeler için 10 sn tolerans penceresi ve istemcide tek-uçuş + `navigator.locks`. |
+| **CSRF** | Cookie'li uçlar (`refresh`, `logout`) ek olarak `X-Requested-With` başlığı ister; diğer tüm uçlar `Authorization` başlığıyla çalıştığı için CSRF'e kapalıdır. |
+| **Kimlik sahteciliği** | Gateway, istemciden gelen `X-User-Id`/`X-Username` başlıklarını siler ve doğrulanmış JWT'den yeniden üretir. Servisler yine de JWT'yi **kendileri de doğrular** (derinlemesine savunma); hiçbir uç kullanıcı kimliğini parametreden almaz (IDOR yok). |
+| **Kullanıcı numaralandırma** | Bilinmeyen kullanıcı için de sahte bcrypt karşılaştırması yapılır (zamanlama farkı yok); hata mesajları geneldir. |
+| **Parolalar** | BCrypt (maliyet 12), 8–64 karakter, büyük/küçük harf ve rakam. |
+| **Rate limit** | Auth uçlarında IP başına, API'de kullanıcı başına token bucket (Redis). Gerçek IP yalnızca güvenilir vekil sayısı (`GATEWAY_TRUSTED_PROXIES`) kadar `X-Forwarded-For` atlanarak bulunur. |
+| **WebSocket** | SockJS yok; JWT URL'de değil STOMP `CONNECT` başlığında taşınır. SEND yalnızca `/app/**`, abonelik yalnızca `/user/queue/**`'a izinli (broker hedeflerine doğrudan yazma / başkasının kuyruğunu dinleme engelli); mesaj boyutu sınırlı, origin listesi açıkça tanımlı. Süresi dolan veya iptal edilen token'la **dinlemedeki** oturum bir sonraki itmede kapatılır. |
+| **Dosya yükleme** | OWASP önerileri: istemcinin `Content-Type`'ına güvenilmez, sihirli baytlarla JPEG/PNG/GIF beyaz listesi; çözmeden önce boyut kontrolü (decompression bomb); yeniden kodlanarak **EXIF/GPS dahil tüm metadata silinir**; nesne anahtarı rastgele UUID; bucket private; dosyalar `nosniff` + `sandbox` CSP ile gateway üzerinden sunulur. |
+| **XSS** | React escape eder; `dangerouslySetInnerHTML` ESLint ile yasak; bağlantılar yalnızca `http(s)` ve `rel="noopener noreferrer nofollow ugc"`. nginx katı CSP (`script-src 'self'`, `frame-ancestors 'none'`), HSTS, `nosniff`, `Referrer-Policy`, `Permissions-Policy`. |
+| **Hata yanıtları** | RFC 9457 Problem Details; stack trace / iç ayrıntı sızdırılmaz. Yetkisiz kaynaklara 404 dönülür (varlık ifşa edilmez). |
+| **Altyapı** | Her servisin ayrı DB kullanıcısı (en az yetki), parolalı Redis, root olmayan konteynerler, gizli bilgiler yalnızca `.env`'de. Actuator yalnızca `health,info,prometheus`. |
+
+## API
+
+Tüm uçlar `/api/v1` altında, gateway (veya web) üzerinden. Sayfalı listeler `{ items, nextCursor }` döner (keyset/cursor).
+
+**Kimlik** — `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/logout-all`
+
+**Kullanıcılar** — `GET /users/me`, `PATCH /users/me`, `GET /users/search?q=`, `GET /users?ids=`, `GET /users/{username}`, `PUT|DELETE /users/{username}/follow`
+
+**Akış** — `POST /posts`, `GET /posts?timeline=ALL|FOLLOWING&cursor=&limit=`, `GET /posts/users/{authorId}`, `GET|DELETE /posts/{id}`, `PUT|DELETE /posts/{id}/like`, `GET|POST /posts/{id}/comments`, `DELETE /posts/{id}/comments/{commentId}`
+
+**Medya** — `POST /media` (multipart, ≤10 MB), `GET|DELETE /media/{id}`, `GET /media/{id}/file`, `GET /media/{id}/thumbnail`
+
+**Mesajlaşma** — `GET /conversations`, `POST /conversations/direct`, `POST /conversations/group`, `GET|POST /conversations/{id}/messages`, `POST /conversations/{id}/read`; WebSocket `/ws/chat` → `SEND /app/chat.send`, `SUBSCRIBE /user/queue/messages`, `/user/queue/errors`
+
+**Bildirimler** — `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/{id}/read`, `POST /notifications/read-all`; WebSocket `/ws/notifications` → `SUBSCRIBE /user/queue/notifications`
+
+## Olaylar (Kafka)
+
+| Topic | Üretici | Tüketici |
+|---|---|---|
+| `user.registered` (compacted) | user | notification |
+| `user.follows` (`UserFollowed` / `UserUnfollowed`, takip edilene göre anahtarlı → aynı çiftin takip/bırakma sırası korunur) | user | feed (takip projeksiyonu), notification |
+| `post.created`, `post.liked`, `post.commented` | feed | notification |
+| `message.sent` | messaging | — (analitik/entegrasyon için) |
+| `media.processed` | media | — |
+
+- **Transactional outbox:** olay, iş verisiyle **aynı veritabanı işleminde** outbox tablosuna yazılır (messaging'de mesaj belgesindeki `published` bayrağı); ayrı bir relay Kafka onayından sonra yayınlandı işaretler. Commit ile yayın arasında çökme olayı kaybettirmez; geri alınan işlem olay üretmez. Çok instance'ta tek yayıncı (PostgreSQL'de `pg_try_advisory_xact_lock`, messaging'de kiralama belgesi); böylece aynı anahtarın olayları sırasını korur.
+- **At-least-once + idempotent tüketim:** her olay bir `eventId` taşır; tüketiciler benzersiz anahtarla tekrarları ayıklar.
+- **Ölü mektup:** üstel geri çekilmeden sonra işlenemeyen kayıt `<topic>.DLT`'ye taşınır, bölüm tıkanmaz. İşlemler: [docs/operations.md](docs/operations.md#ölü-mektup-dlt-işlemleri).
+
+## Ölçeklenebilirlik ve doğruluk
+
+- **Keyset (cursor) sayfalama** (`createdAt, id`): OFFSET'in derin sayfalarda yavaşlaması ve yeni gönderi eklenince kayma/tekrar sorunları yok; sonsuz kaydırma için idealdir.
+- **Atomik sayaçlar**: beğeni/yorum sayıları `UPDATE ... SET n = n + 1`; beğeni `INSERT ... ON CONFLICT DO NOTHING` ile yarış koşulsuz ve idempotent.
+- **N+1 yok**: sayfa başına tek sorguyla “beğendim mi?” bilgisi.
+- **Kullanıcıya özel veri paylaşımlı önbelleğe konmaz** (eski Redis cache'i bir kullanıcının beğeni bilgisini diğerine sızdırıyordu).
+- **Mesajlaşma**: sohbet başına atomik `seq` ile toplam sıra, `clientMessageId` ile idempotent gönderim (WS → REST yedeği), monoton okundu/iletildi filigranları (✓ / ✓✓), istemcide boşluk tespiti ve REST ile tamamlama, yeniden bağlanınca yakalama, Redis pub/sub ile çok instance'lı fanout. Garantiler: [docs/messaging.md](docs/messaging.md).
+- **Virtual threads**, graceful shutdown, readiness/liveness probları, Prometheus metrikleri.
+- Önyüz: route bazlı code splitting, TanStack Query ile önbellek ve iyimser güncellemeler, sekmeler arası oturum senkronu (BroadcastChannel), erişilebilirlik (skip link, ARIA, `prefers-reduced-motion`), koyu tema.
+
+## Test ve CI
+
+| Katman | Kapsam | Komut |
+|---|---|---|
+| Birim | Servis mantığı, JWT doğrulama, STOMP yetkilendirme, önyüz önbellek/boşluk hesabı | `mvn -B test`, `cd frontend && npm test` |
+| Entegrasyon (Testcontainers: PostgreSQL, MongoDB, Redis, Kafka, MinIO) | Outbox → Kafka, eşzamanlılık (beğeni, takip, kayıt, mesaj seq), DLT, refresh token yeniden kullanımı, WebSocket yetkilendirme ve oturum iptali, medya işleme kurtarma | `mvn -B verify` |
+| Uçtan uca (Playwright, çalışan yığına karşı) | Kayıt, XSS, beğeni → bildirim, gerçek zamanlı sohbet, okundu bilgisi, kesinti sonrası yakalama, kaybolan çerçeve, IDOR, `logout-all` | `cd frontend && E2E_BASE_URL=http://localhost:3000 npm run e2e` |
+| Erişilebilirlik | axe-core, WCAG 2.1 AA (ciddi/kritik ihlal yok) | E2E ile birlikte |
+| Yük (k6) | HTTP karışık yük, sohbet uçtan uca gecikmesi | [docs/performance.md](docs/performance.md) |
+
+GitHub Actions (`.github/workflows/ci.yml`): modül başına `mvn verify`; önyüz lint/typecheck/test/build ve `npm audit`; gitleaks (tüm geçmiş), Trivy bağımlılık ve Dockerfile taraması; üretim Dockerfile'larıyla imaj derleme + imaj taraması, tüm yığınla Playwright E2E ve yedek + geri yükleme doğrulaması.
+
+## Belgeler
+
+- [docs/operations.md](docs/operations.md) — dağıtım, geri alma, göç kuralları, yedekleme/geri yükleme, anahtar rotasyonu, DLT, izleme
+- [docs/messaging.md](docs/messaging.md) — mesajlaşma teslimat garantileri ve bunları kanıtlayan testler
+- [docs/performance.md](docs/performance.md) — ölçüm sonuçları ve yeniden çalıştırma
+- [docs/engineering-report.md](docs/engineering-report.md) — yapılanlar, doğrulama kanıtları, güvenlik bulguları, açık kalanlar
+
+## Bilinen sınırlamalar / yol haritası
+
+- Okunmamış rozeti yalnızca yüklenmiş sohbet sayfalarını toplar (sunucu tarafı toplam sayaç yok).
+- Mesaj `seq` boşlukları (başarısız ekleme) okunmamış sayısını boşluk kadar artırabilir; veri kaybı yoktur.
+- DLT yeniden oynatma için hazır araç yok (elle; idempotent tüketim sayesinde güvenli).
+- GitHub Actions sürüm etiketiyle sabitlenmiştir, commit SHA ile değil (tarayıcı imajları digest ile sabittir).
+- Redis yedeklenmez; kaybında `logout-all` iptalleri en fazla bir access token ömrü kadar unutulabilir.
+- Henüz yok: e-posta doğrulama, parola sıfırlama, 2FA/passkey, içerik moderasyonu/raporlama, engelleme, push bildirim.

@@ -1,0 +1,10 @@
+.env
+**/target/
+**/node_modules/
+frontend/dist/
+.idea/
+*.iml
+.DS_Store
+backups/
+compose-logs.txt
+ci-build.override.yml
