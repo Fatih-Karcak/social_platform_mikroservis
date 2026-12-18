@@ -167,6 +167,7 @@ GitHub Actions (`.github/workflows/ci.yml`): modül başına `mvn verify`; öny�
 - [docs/operations.md](docs/operations.md) — dağıtım, geri alma, göç kuralları, yedekleme/geri yükleme, anahtar rotasyonu, DLT, izleme
 - [docs/messaging.md](docs/messaging.md) — mesajlaşma teslimat garantileri ve bunları kanıtlayan testler
 - [docs/performance.md](docs/performance.md) — ölçüm sonuçları ve yeniden çalıştırma
+- [docs/engineering-report.md](docs/engineering-report.md) — yapılanlar, doğrulama kanıtları, güvenlik bulguları, açık kalanlar
 
 ## Bilinen sınırlamalar / yol haritası
 
