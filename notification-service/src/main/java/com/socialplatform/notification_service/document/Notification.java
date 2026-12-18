@@ -1,58 +1,56 @@
 package com.socialplatform.notification_service.document;
+
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
-import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 import java.util.UUID;
 
 @Document(collection = "notifications")
-@CompoundIndexes({
-        @CompoundIndex(name = "recipient_time_idx", def = "{'recipientId': 1, 'createdAt': -1}")
-})
+@CompoundIndex(name = "recipient_time_idx", def = "{'recipientId': 1, 'createdAt': -1}")
+@CompoundIndex(name = "recipient_unread_idx", def = "{'recipientId': 1, 'read': 1}")
 public class Notification {
-@Id
-    private String Id;
-private UUID recipientId;
-private NotificationType type;
-private String message;
-private String actorUsername;   //  bildirimi tetikleyen kullanıcı (beğenen, yorum yapan vb.)
-private String referenceId;     // ilgili postId, conversationId vb.
-private boolean read=false;
-private Instant createdAt=Instant.now();
 
-public enum NotificationType {
-    USER_WELCOME,POST_LIKED,POST_COMMENTED,NEW_MESSAGE
+    @Id
+    private String id;
 
-}
+    private UUID recipientId;
+    private NotificationType type;
+    private String message;
+    private String actorUsername;
+    private String referenceId;
+    private boolean read = false;
 
-protected  Notification(){
+    /** Kaynak event + alıcı: Kafka tekrar teslim etse bile aynı bildirim iki kez oluşmaz. */
+    @Indexed(unique = true, sparse = true)
+    private String dedupKey;
 
-}
+    /** 90 gün sonra MongoDB TTL index'i ile otomatik silinir (veri minimizasyonu). */
+    @Indexed(expireAfter = "90d")
+    private Instant createdAt = Instant.now();
 
-public Notification(UUID recipientId,NotificationType type,String message,String actorUsername,String referenceId){
-    this.recipientId = recipientId;
-    this.type = type;
-    this.message = message;
-    this.actorUsername = actorUsername;
-    this.referenceId = referenceId;
-}
+    public enum NotificationType { USER_WELCOME, NEW_FOLLOWER, POST_LIKED, POST_COMMENTED, NEW_MESSAGE }
 
-public String getId(){return Id;}
-public UUID getRecipientId(){
-    return recipientId;
-}
-public NotificationType getNotificationType(){return type;}
-public String getMessage(){return message;}
-    public String getActorUsername(){return actorUsername;}
-    public String getReferenceId(){return referenceId;}
-    public boolean isRead(){return this.read;}
-    public void markAsRead(){this.read=true;}
-    public Instant getCreatedAt(){return  createdAt;}
+    protected Notification() {}
 
+    public Notification(UUID recipientId, NotificationType type, String message, String actorUsername,
+                        String referenceId, String dedupKey) {
+        this.recipientId = recipientId;
+        this.type = type;
+        this.message = message;
+        this.actorUsername = actorUsername;
+        this.referenceId = referenceId;
+        this.dedupKey = dedupKey;
+    }
 
-
-
-
+    public String getId() { return id; }
+    public UUID getRecipientId() { return recipientId; }
+    public NotificationType getType() { return type; }
+    public String getMessage() { return message; }
+    public String getActorUsername() { return actorUsername; }
+    public String getReferenceId() { return referenceId; }
+    public boolean isRead() { return read; }
+    public Instant getCreatedAt() { return createdAt; }
 }

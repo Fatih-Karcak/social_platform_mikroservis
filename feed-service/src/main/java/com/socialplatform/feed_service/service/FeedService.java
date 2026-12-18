@@ -1,125 +1,179 @@
 package com.socialplatform.feed_service.service;
+
 import com.socialplatform.feed_service.dto.*;
 import com.socialplatform.feed_service.entity.Comment;
-import com.socialplatform.feed_service.entity.Like;
 import com.socialplatform.feed_service.entity.Post;
-import com.socialplatform.feed_service.event.*;
+import com.socialplatform.feed_service.event.FeedEvents;
+import com.socialplatform.feed_service.exception.ForbiddenException;
+import com.socialplatform.feed_service.exception.NotFoundException;
 import com.socialplatform.feed_service.repository.CommentRepository;
 import com.socialplatform.feed_service.repository.LikeRepository;
 import com.socialplatform.feed_service.repository.PostRepository;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
+import com.socialplatform.feed_service.security.AuthenticatedUser;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.NoSuchElementException;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
-
-import static org.springframework.util.StringUtils.truncate;
+import java.util.function.Function;
 
 @Service
 public class FeedService {
 
+    public static final int MAX_PAGE_SIZE = 50;
+
+    public enum Timeline { ALL, FOLLOWING }
+
     private final PostRepository postRepository;
     private final LikeRepository likeRepository;
     private final CommentRepository commentRepository;
-    private final FeedEventPublisher eventPublisher;
+    private final ApplicationEventPublisher events;
 
     public FeedService(PostRepository postRepository, LikeRepository likeRepository,
-                       CommentRepository commentRepository, FeedEventPublisher eventPublisher) {
+                       CommentRepository commentRepository, ApplicationEventPublisher events) {
         this.postRepository = postRepository;
         this.likeRepository = likeRepository;
         this.commentRepository = commentRepository;
-        this.eventPublisher = eventPublisher;
+        this.events = events;
     }
 
     @Transactional
-    // Yeni post oluşunca genel feed cache'i geçersiz kılınır — çünkü feed sıralaması değişti
-    @CacheEvict(value = "feed",allEntries = true)
-    public PostResponse createPost(UUID authorId, String authorUsername, CreatePostRequest request){
-        Post post = new Post(authorId,authorUsername, request.content(), request.mediaUrl());
-        post=postRepository.save(post);
-
-        eventPublisher.publishPostCreated(
-                new PostCreatedEvent(post.getId(), authorId, authorUsername, Instant.now()));
-
+    public PostResponse createPost(AuthenticatedUser author, CreatePostRequest request) {
+        Post post = postRepository.save(
+                new Post(author.id(), author.username(), request.content().strip(), request.mediaId()));
+        events.publishEvent(new FeedEvents.PostCreatedEvent(
+                UUID.randomUUID(), post.getId(), author.id(), author.username(), Instant.now()));
         return toResponse(post, false);
     }
-    @Cacheable(value = "feed", key = "#page + '-' + #size")
-    public Page<PostResponse> getFeed(int page, int size, UUID currentUserId) {
-        Page<Post> posts = postRepository.findAllByOrderByCreatedAtDesc(PageRequest.of(page, size));
-        return posts.map(post -> toResponse(post, likeRepository.existsByPostIdAndUserId(post.getId(), currentUserId)));
+
+    @Transactional(readOnly = true)
+    public CursorPage<PostResponse> getTimeline(Timeline timeline, UUID viewerId, String cursor, int limit) {
+        Cursor c = Cursor.decode(cursor);
+        int size = clamp(limit);
+        List<Post> posts = switch (timeline) {
+            case ALL -> postRepository.findPage(c.createdAt(), c.id(), Limit.of(size + 1));
+            case FOLLOWING -> postRepository.findFollowingPage(viewerId, c.createdAt(), c.id(), Limit.of(size + 1));
+        };
+        return toPage(posts, size, viewerId);
+    }
+
+    @Transactional(readOnly = true)
+    public CursorPage<PostResponse> getUserPosts(UUID authorId, UUID viewerId, String cursor, int limit) {
+        Cursor c = Cursor.decode(cursor);
+        int size = clamp(limit);
+        return toPage(postRepository.findByAuthorPage(authorId, c.createdAt(), c.id(), Limit.of(size + 1)),
+                size, viewerId);
+    }
+
+    @Transactional(readOnly = true)
+    public PostResponse getPost(UUID postId, UUID viewerId) {
+        Post post = findPost(postId);
+        return toResponse(post, !likeRepository.findLikedPostIds(viewerId, List.of(postId)).isEmpty());
     }
 
     @Transactional
-    // Beğeni/beğeni geri alma feed'in like_count'unu değiştirdiği için cache'i temizlemek gerekir
-    @CacheEvict(value = "feed", allEntries = true)
-    public void likePost(UUID postId, UUID userId, String username) {
-        if (likeRepository.existsByPostIdAndUserId(postId, userId)) {
-            return; // idempotent: zaten beğenilmişse tekrar işlem yapma
+    public void deletePost(UUID postId, UUID requesterId) {
+        Post post = findPost(postId);
+        if (!post.getAuthorId().equals(requesterId)) {
+            throw new ForbiddenException("Yalnızca kendi gönderinizi silebilirsiniz");
         }
+        postRepository.delete(post); // beğeni/yorumlar ON DELETE CASCADE ile silinir
+    }
 
-        Post post = postRepository.findById(postId)
-                .orElseThrow(() -> new NoSuchElementException("Post bulunamadı: " + postId));
-
-        likeRepository.save(new Like(postId, userId));
-        post.incrementLikeCount();
-        postRepository.save(post);
-
-        eventPublisher.publishPostLiked(
-                new PostLikedEvent(postId, post.getAuthorId(), userId, username, Instant.now()));
+    /** İdempotent: aynı kullanıcı aynı gönderiyi iki kez beğenirse sayaç artmaz ve event yayınlanmaz. */
+    @Transactional
+    public void likePost(UUID postId, AuthenticatedUser user) {
+        Post post = findPost(postId);
+        if (likeRepository.insertIgnore(postId, user.id()) == 1) {
+            postRepository.adjustLikeCount(postId, 1);
+            events.publishEvent(new FeedEvents.PostLikedEvent(UUID.randomUUID(), postId, post.getAuthorId(),
+                    user.id(), user.username(), Instant.now()));
+        }
     }
 
     @Transactional
-    @CacheEvict(value = "feed",allEntries = true)
-    public void unlikePost(UUID postId,UUID userId){
-        Post post = postRepository.findById(postId).orElseThrow(()->new NoSuchElementException("post bulunamadı"+postId));
-        likeRepository.findByPostIdAndUserId(postId,userId).ifPresent(like -> {
-            likeRepository.delete(like);
-            post.decrementLikeCount();
-            postRepository.save(post);
-        });
-
+    public void unlikePost(UUID postId, UUID userId) {
+        findPost(postId);
+        if (likeRepository.deleteLike(postId, userId) == 1) {
+            postRepository.adjustLikeCount(postId, -1);
+        }
     }
 
-
     @Transactional
-    @CacheEvict(value = "feed",allEntries = true)
-    public CommentResponse addComment(UUID postId,UUID authorId,String authorUsername,CreateCommentRequest request){
-
-        Post post = postRepository.findById(postId).orElseThrow(()->new NoSuchElementException("post bulunamadı"+postId));
-        Comment comment = new Comment(postId,authorId,authorUsername, request.content());
-        comment=commentRepository.save(comment);
-        post.incrementCommentCount();
-        postRepository.save(post);
-        eventPublisher.publishPostCommented(new PostCommentedEvent(postId,post.getAuthorId(),authorId,authorUsername,truncate(request.content()),Instant.now()));
+    public CommentResponse addComment(UUID postId, AuthenticatedUser author, CreateCommentRequest request) {
+        Post post = findPost(postId);
+        String content = request.content().strip();
+        Comment comment = commentRepository.save(new Comment(postId, author.id(), author.username(), content));
+        postRepository.adjustCommentCount(postId, 1);
+        events.publishEvent(new FeedEvents.PostCommentedEvent(UUID.randomUUID(), postId, comment.getId(),
+                post.getAuthorId(), author.id(), author.username(), preview(content), Instant.now()));
         return toCommentResponse(comment);
     }
-    public Page<CommentResponse> getComments(UUID postId,int page,int size){
-        return commentRepository.findByPostIdOrderByCreatedAtDesc(postId,PageRequest.of(page,size)).map(this::toCommentResponse);
+
+    @Transactional
+    public void deleteComment(UUID postId, UUID commentId, UUID requesterId) {
+        Post post = findPost(postId);
+        Comment comment = commentRepository.findById(commentId)
+                .filter(c -> c.getPostId().equals(postId))
+                .orElseThrow(() -> new NotFoundException("Yorum bulunamadı"));
+        // Yorumu yazan veya gönderinin sahibi silebilir (moderasyon)
+        if (!comment.getAuthorId().equals(requesterId) && !post.getAuthorId().equals(requesterId)) {
+            throw new ForbiddenException("Bu yorumu silme yetkiniz yok");
+        }
+        commentRepository.delete(comment);
+        postRepository.adjustCommentCount(postId, -1);
     }
 
-    private String truncate(String content){
-        return content.length()>100? content.substring(0,100)+"...":content;
+    @Transactional(readOnly = true)
+    public CursorPage<CommentResponse> getComments(UUID postId, String cursor, int limit) {
+        findPost(postId);
+        Cursor c = Cursor.decode(cursor);
+        int size = clamp(limit);
+        List<Comment> comments = commentRepository.findPage(postId, c.createdAt(), c.id(), Limit.of(size + 1));
+        return slice(comments, size, this::toCommentResponse, cm -> new Cursor(cm.getCreatedAt(), cm.getId()));
     }
 
-    private PostResponse toResponse(Post post, boolean likedByCurrentUser) {
-        return new PostResponse(post.getId(), post.getAuthorId(), post.getAuthorUsername(),
-                post.getContent(), post.getMediaUrl(), post.getLikeCount(), post.getCommentCount(),
-                post.getCreatedAt(), likedByCurrentUser);
-
+    private CursorPage<PostResponse> toPage(List<Post> posts, int size, UUID viewerId) {
+        List<Post> visible = posts.size() > size ? posts.subList(0, size) : posts;
+        Set<UUID> liked = visible.isEmpty() ? Set.of()
+                : new HashSet<>(likeRepository.findLikedPostIds(viewerId, visible.stream().map(Post::getId).toList()));
+        return slice(posts, size, p -> toResponse(p, liked.contains(p.getId())),
+                p -> new Cursor(p.getCreatedAt(), p.getId()));
     }
+
+    /** Bir fazla kayıt çekilir: varsa sonraki sayfa mevcuttur (ayrı COUNT sorgusu gerekmez). */
+    private static <E, R> CursorPage<R> slice(List<E> rows, int size, Function<E, R> mapper,
+                                               Function<E, Cursor> cursorOf) {
+        boolean hasMore = rows.size() > size;
+        List<E> page = hasMore ? rows.subList(0, size) : rows;
+        String next = hasMore ? cursorOf.apply(page.getLast()).encode() : null;
+        return new CursorPage<>(page.stream().map(mapper).toList(), next);
+    }
+
+    private Post findPost(UUID postId) {
+        return postRepository.findById(postId).orElseThrow(() -> new NotFoundException("Gönderi bulunamadı"));
+    }
+
+    private static int clamp(int limit) {
+        return Math.max(1, Math.min(limit, MAX_PAGE_SIZE));
+    }
+
+    static String preview(String content) {
+        return content.length() > 100 ? content.substring(0, 100) + "…" : content;
+    }
+
+    private static PostResponse toResponse(Post p, boolean liked) {
+        return new PostResponse(p.getId(), p.getAuthorId(), p.getAuthorUsername(), p.getContent(), p.getMediaId(),
+                p.getLikeCount(), p.getCommentCount(), p.getCreatedAt(), liked);
+    }
+
     private CommentResponse toCommentResponse(Comment c) {
-        return new CommentResponse(c.getId(), c.getPostId(), c.getAuthorId(),
-                c.getAuthorUsername(), c.getContent(), c.getCreatedAt());
+        return new CommentResponse(c.getId(), c.getPostId(), c.getAuthorId(), c.getAuthorUsername(),
+                c.getContent(), c.getCreatedAt());
     }
-
-
-
-
-
 }

@@ -1,37 +1,43 @@
 server:
-  port: 8082
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
 
 spring:
   application:
     name: messaging-service
-  data:
-    mongodb:
-      uri: mongodb://mongo:mongo@localhost:27017/social_platform_messaging?authSource=admin
-      uuid-representation: standard
+  threads:
+    virtual:
+      enabled: true
   kafka:
-    bootstrap-servers: localhost:9092
-    producer:
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+
+app:
+  mongodb:
+    uri: ${MONGODB_URI:mongodb://mongo:mongo@localhost:27017/social_platform_messaging?authSource=admin}
+
+websocket:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
 
 security:
   jwt:
-    secret: ${JWT_SECRET:this-is-a-dev-only-secret-change-in-production-min-256-bits}
+    secret: ${JWT_SECRET:dev-only-secret-change-me-please-0123456789abcdef}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
-
-
-
-
-
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
 
 eureka:
   client:
     service-url:
-      defaultZone: http://localhost:8761/eureka
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
   instance:
     prefer-ip-address: true

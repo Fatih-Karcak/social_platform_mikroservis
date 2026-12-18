@@ -1,13 +1,28 @@
 server:
-  port: 8761
+  port: ${SERVER_PORT:8761}
+  shutdown: graceful
 
 spring:
   application:
     name: eureka-server
+  threads:
+    virtual:
+      enabled: true
 
 eureka:
   client:
     register-with-eureka: false   # kendi kendini kaydetme, o zaten kayıt merkezi
     fetch-registry: false
   server:
-    enable-self-preservation: false   # geliştirme ortamı için, production'da true kalmalı
+    # Geliştirmede kapalı (hızlı temizlik); production'da EUREKA_SELF_PRESERVATION=true olmalı
+    enable-self-preservation: ${EUREKA_SELF_PRESERVATION:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true

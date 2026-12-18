@@ -1,6 +1,5 @@
 package com.socialplatform.feed_service.dto;
 
-
 import java.time.Instant;
 import java.util.UUID;
 

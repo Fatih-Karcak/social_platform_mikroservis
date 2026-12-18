@@ -1,32 +1,28 @@
 package com.socialplatform.media_service.service;
+
 import io.minio.*;
+import io.minio.errors.ErrorResponseException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 
+/** MinIO (S3 uyumlu) erişimi. Bucket PRIVATE kalır; içerik yalnızca media-service üzerinden sunulur. */
 @Service
 public class StorageService {
 
     private final MinioClient minioClient;
     private final String bucketName;
-    private final String publicEndpoint;
 
-    public StorageService(MinioClient minioClient,
-                          @Value("${minio.bucket-name}") String bucketName,
-                          @Value("${minio.public-endpoint}") String publicEndpoint) {
+    public StorageService(MinioClient minioClient, @Value("${minio.bucket-name}") String bucketName) {
         this.minioClient = minioClient;
         this.bucketName = bucketName;
-        this.publicEndpoint = publicEndpoint;
     }
 
-    // Uygulama başlarken bucket'ın var olduğundan emin ol
     public void ensureBucketExists() {
         try {
-            boolean exists = minioClient.bucketExists(
-                    BucketExistsArgs.builder().bucket(bucketName).build());
+            boolean exists = minioClient.bucketExists(BucketExistsArgs.builder().bucket(bucketName).build());
             if (!exists) {
                 minioClient.makeBucket(MakeBucketArgs.builder().bucket(bucketName).build());
             }
@@ -35,20 +31,7 @@ public class StorageService {
         }
     }
 
-    public void upload(String key, MultipartFile file) {
-        try (InputStream is = file.getInputStream()) {
-            minioClient.putObject(PutObjectArgs.builder()
-                    .bucket(bucketName)
-                    .object(key)
-                    .stream(is, file.getSize(), -1)
-                    .contentType(file.getContentType())
-                    .build());
-        } catch (Exception e) {
-            throw new IllegalStateException("Dosya yüklenemedi: " + key, e);
-        }
-    }
-
-    public void uploadBytes(String key, byte[] data, String contentType) {
+    public void put(String key, byte[] data, String contentType) {
         try (InputStream is = new ByteArrayInputStream(data)) {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucketName)
@@ -61,24 +44,30 @@ public class StorageService {
         }
     }
 
-    public byte[] download(String key) {
-        try (InputStream is = minioClient.getObject(
-                GetObjectArgs.builder().bucket(bucketName).object(key).build())) {
+    public byte[] get(String key) {
+        try (InputStream is = minioClient.getObject(GetObjectArgs.builder().bucket(bucketName).object(key).build())) {
             return is.readAllBytes();
         } catch (Exception e) {
-            throw new IllegalStateException("Dosya indirilemedi: " + key, e);
+            throw new IllegalStateException("Dosya okunamadı: " + key, e);
         }
     }
 
-    public String getPublicUrl(String key) {
-        return publicEndpoint + "/" + bucketName + "/" + key;
+    /** Akış olarak döner; çağıran kapatmalıdır. Büyük dosyaları belleğe almadan sunmak için. */
+    public InputStream stream(String key) {
+        try {
+            return minioClient.getObject(GetObjectArgs.builder().bucket(bucketName).object(key).build());
+        } catch (ErrorResponseException e) {
+            throw new IllegalStateException("Nesne bulunamadı: " + key, e);
+        } catch (Exception e) {
+            throw new IllegalStateException("Dosya okunamadı: " + key, e);
+        }
     }
 
-
-
-
-
-
-
-
+    public void delete(String key) {
+        try {
+            minioClient.removeObject(RemoveObjectArgs.builder().bucket(bucketName).object(key).build());
+        } catch (Exception e) {
+            throw new IllegalStateException("Dosya silinemedi: " + key, e);
+        }
+    }
 }

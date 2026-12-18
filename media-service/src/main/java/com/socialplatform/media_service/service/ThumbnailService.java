@@ -1,4 +1,5 @@
 package com.socialplatform.media_service.service;
+
 import com.socialplatform.media_service.entity.MediaAsset;
 import com.socialplatform.media_service.event.MediaProcessedEvent;
 import com.socialplatform.media_service.repository.MediaAssetRepository;
@@ -16,69 +17,59 @@ import java.util.UUID;
 
 @Service
 public class ThumbnailService {
-    private static final Logger log = LoggerFactory.getLogger(ThumbnailService.class);
-    private static final int THUMB_WIDTH = 300;
-    private static final int THUMB_HEIGHT = 300;
 
-    private final StorageService storageService;
-    private final MediaAssetRepository mediaAssetRepository;
+    private static final Logger log = LoggerFactory.getLogger(ThumbnailService.class);
+    private static final int THUMB_SIZE = 400;
+
+    private final StorageService storage;
+    private final MediaAssetRepository repository;
     private final KafkaTemplate<String, Object> kafkaTemplate;
 
-    public ThumbnailService(StorageService storageService,
-                            MediaAssetRepository mediaAssetRepository,
+    public ThumbnailService(StorageService storage, MediaAssetRepository repository,
                             KafkaTemplate<String, Object> kafkaTemplate) {
-        this.storageService = storageService;
-        this.mediaAssetRepository = mediaAssetRepository;
+        this.storage = storage;
+        this.repository = repository;
         this.kafkaTemplate = kafkaTemplate;
     }
 
-
-    // Ana upload isteğini bloklamadan arka planda çalışır
+    /** Upload isteğini bloklamadan arka planda çalışır (AsyncConfig'teki sınırlı thread havuzu). */
     @Async("thumbnailExecutor")
     public void processAsync(UUID mediaAssetId) {
-        MediaAsset asset = mediaAssetRepository.findById(mediaAssetId)
-                .orElseThrow(() -> new IllegalStateException("MediaAsset bulunamadı: " + mediaAssetId));
-
+        MediaAsset asset = repository.findById(mediaAssetId).orElse(null);
+        if (asset == null) {
+            log.warn("Thumbnail için medya bulunamadı: {}", mediaAssetId);
+            return;
+        }
         try {
             asset.setStatus(MediaAsset.ProcessingStatus.PROCESSING);
-            mediaAssetRepository.save(asset);
+            repository.save(asset);
 
-            // Sadece resim tipleri için thumbnail üret
-            if (asset.getContentType().startsWith("image/")) {
-                byte[] original = storageService.download(asset.getBucketKey());
+            // Orijinal zaten ImageSanitizer'dan geçmiş, güvenli bir JPEG/PNG
+            byte[] original = storage.get(asset.getBucketKey());
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            Thumbnails.of(new ByteArrayInputStream(original))
+                    .size(THUMB_SIZE, THUMB_SIZE)
+                    .keepAspectRatio(true)
+                    .outputFormat("jpg")
+                    .outputQuality(0.8)
+                    .toOutputStream(output);
 
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                Thumbnails.of(new ByteArrayInputStream(original))
-                        .size(THUMB_WIDTH, THUMB_HEIGHT)
-                        .keepAspectRatio(true)
-                        .outputFormat("jpg")
-                        .toOutputStream(output);
-
-                String thumbnailKey = "thumbnails/" + asset.getId() + ".jpg";
-                storageService.uploadBytes(thumbnailKey, output.toByteArray(), "image/jpeg");
-
-                asset.setThumbnailKey(thumbnailKey);
-            }
-
+            String thumbnailKey = "thumbnails/" + asset.getId() + ".jpg";
+            storage.put(thumbnailKey, output.toByteArray(), "image/jpeg");
+            asset.setThumbnailKey(thumbnailKey);
             asset.setStatus(MediaAsset.ProcessingStatus.READY);
-            mediaAssetRepository.save(asset);
-
-            publishEvent(asset, "READY");
-            log.info("Medya işleme tamamlandı: {}", mediaAssetId);
-
+            repository.save(asset);
+            publish(asset, "READY");
         } catch (Exception e) {
             log.error("Medya işleme başarısız: {}", mediaAssetId, e);
             asset.setStatus(MediaAsset.ProcessingStatus.FAILED);
-            mediaAssetRepository.save(asset);
-            publishEvent(asset, "FAILED");
+            repository.save(asset);
+            publish(asset, "FAILED");
         }
     }
 
-    private void publishEvent(MediaAsset asset, String status) {
+    private void publish(MediaAsset asset, String status) {
         kafkaTemplate.send("media.processed", asset.getId().toString(),
-                new MediaProcessedEvent(asset.getId(), asset.getOwnerId(), status, Instant.now()));
+                new MediaProcessedEvent(UUID.randomUUID(), asset.getId(), asset.getOwnerId(), status, Instant.now()));
     }
-
-
-
 }

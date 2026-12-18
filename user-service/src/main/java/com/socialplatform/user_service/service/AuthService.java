@@ -1,127 +1,204 @@
 package com.socialplatform.user_service.service;
-import com.socialplatform.user_service.dto.*;
+
+import com.socialplatform.user_service.dto.AuthResponse;
+import com.socialplatform.user_service.dto.LoginRequest;
+import com.socialplatform.user_service.dto.RegisterRequest;
+import com.socialplatform.user_service.dto.UserSummary;
 import com.socialplatform.user_service.entity.RefreshToken;
-//import com.socialplatform.user_service.entity.User;
 import com.socialplatform.user_service.entity.User;
-import com.socialplatform.user_service.event.UserRegisteredEvent;
-import com.socialplatform.user_service.exception.*;
+import com.socialplatform.user_service.event.UserEvents;
+import com.socialplatform.user_service.exception.AccountNotActiveException;
+import com.socialplatform.user_service.exception.ConflictException;
+import com.socialplatform.user_service.exception.InvalidCredentialsException;
+import com.socialplatform.user_service.exception.InvalidTokenException;
 import com.socialplatform.user_service.repository.RefreshTokenRepository;
 import com.socialplatform.user_service.repository.UserRepository;
 import com.socialplatform.user_service.security.JwtService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Locale;
+import java.util.UUID;
 
 @Service
 public class AuthService {
-private static final long REFRESH_TOKEN_TTL_DAYS=30;
+
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+    private static final String INVALID_CREDENTIALS = "Geçersiz kullanıcı adı veya şifre";
+    /**
+     * Aynı anda iki sekme/istek aynı refresh token'ı gönderirse (ağ yarışı) bu meşru bir durumdur.
+     * Rotation'dan sonraki kısa pencerede, aile hâlâ aktifse yeniden kullanım hırsızlık sayılmaz
+     * (Auth0 "reuse interval" yaklaşımı). Logout sonrası aile aktif olmadığından pencere işe yaramaz.
+     */
+    static final Duration ROTATION_GRACE = Duration.ofSeconds(10);
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
-    private final ApplicationEventPublisher applicationEventPublisher;
+    private final ApplicationEventPublisher events;
+    private final Duration refreshTtl;
     private final SecureRandom secureRandom = new SecureRandom();
+    /** Kullanıcı bulunamadığında da bcrypt çalıştırılır: yanıt süresinden kullanıcı varlığı anlaşılamaz. */
+    private final String dummyHash;
 
-    public AuthService(UserRepository userRepository,RefreshTokenRepository refreshTokenRepository,PasswordEncoder passwordEncoder,
-                       JwtService jwtService,ApplicationEventPublisher applicationEventPublisher
-                       ){
-    this.userRepository=userRepository;
-    this.refreshTokenRepository=refreshTokenRepository;
-    this.passwordEncoder=passwordEncoder;
-    this.jwtService=jwtService;
-    this.applicationEventPublisher=applicationEventPublisher;
+    public AuthService(UserRepository userRepository,
+                       RefreshTokenRepository refreshTokenRepository,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       ApplicationEventPublisher events,
+                       @Value("${security.refresh-token.ttl:P30D}") Duration refreshTtl) {
+        this.userRepository = userRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.events = events;
+        this.refreshTtl = refreshTtl;
+        this.dummyHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
 
-    @Transactional
-    public AuthResponse register(RegisterRequest request){
-        if (userRepository.existsByUsername(request.username()))
-            throw new ConflictException("bu kullanıcı adı zaten kullanılıyor");
-        if(userRepository.existsByEmail(request.email()))
-            throw  new ConflictException("bu e-posta zaten kayıtlı");
+    /** Access token gövdede, ham refresh token yalnızca cookie'ye yazılmak üzere ayrı döner. */
+    public record AuthResult(AuthResponse response, String refreshToken) {}
 
-        User user = new User();
-        user.setUsername(request.username());
-        user.setEmail(request.email());
-        user.setPasswordHash(passwordEncoder.encode(request.password()));
-        user.setDisplayName(request.displayName()!=null ? request.displayName() : request.username());
-        user=userRepository.save(user);
-        applicationEventPublisher.publishEvent(UserRegisteredEvent.of(user.getId(),user.getUsername(),user.getEmail()));
-        return issueTokens(user);
-    }
     @Transactional
-    public AuthResponse login(LoginRequest request) {
-        User user = userRepository.findByUsernameOrEmail(request.usernameOrEmail())
-                .orElseThrow(() -> new InvalidCredentialsException("Geçersiz kullanıcı adı veya şifre"));
+    public AuthResult register(RegisterRequest request) {
+        String username = request.username().trim();
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
 
-        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            throw new InvalidCredentialsException("Geçersiz kullanıcı adı veya şifre");
+        if (userRepository.existsByUsernameIgnoreCase(username)) {
+            throw new ConflictException("Bu kullanıcı adı zaten kullanılıyor");
         }
-        if (user.getStatus() != User.UserStatus.ACTIVE) {
-            throw new AccountNotActiveException("Hesap aktif değil: " + user.getStatus());
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            throw new ConflictException("Bu e-posta zaten kayıtlı");
         }
 
-        return issueTokens(user);
-    }
-    @Transactional
-    public AuthResponse refresh(RefreshTokenRequest request){
-    String incominghash= hashToken(request.refreshToken());
-    RefreshToken stored = refreshTokenRepository.findByTokenHash(incominghash).
-            orElseThrow(()->new InvalidTokenException("geçersiz refresh token"));
-    if(!stored.isValid()){
-        throw new InvalidTokenException("refresh token süresi dolmuş veya iptal edilmiştir");
-    }
-    stored.revoke();  // rotation
-    refreshTokenRepository.save(stored);
-    return issueTokens(stored.getUser());
-    }
-    @Transactional
-    public void logout(RefreshTokenRequest request){
-        String hash = hashToken(request.refreshToken());
-        refreshTokenRepository.findByTokenHash(hash)
-                .ifPresent(token ->{token.revoke(); refreshTokenRepository.save(token);} );
+        String displayName = request.displayName() == null || request.displayName().isBlank()
+                ? username : request.displayName().trim();
+        User user = userRepository.saveAndFlush(
+                new User(username, email, passwordEncoder.encode(request.password()), displayName));
+
+        // Kafka'ya yalnızca commit sonrası gider (UserEventPublisher). E-posta event'e konmaz (PII minimizasyonu).
+        events.publishEvent(UserEvents.UserRegisteredEvent.of(user.getId(), user.getUsername()));
+        return issueTokens(user, UUID.randomUUID());
     }
 
-    private AuthResponse issueTokens(User user){
+    @Transactional
+    public AuthResult login(LoginRequest request) {
+        User user = userRepository.findByUsernameOrEmail(request.usernameOrEmail().trim()).orElse(null);
+        String hash = user != null ? user.getPasswordHash() : dummyHash;
+        boolean passwordOk = passwordEncoder.matches(request.password(), hash);
+
+        if (user == null || !passwordOk) {
+            throw new InvalidCredentialsException(INVALID_CREDENTIALS);
+        }
+        if (!user.isActive()) {
+            throw new AccountNotActiveException("Hesap aktif değil");
+        }
+        return issueTokens(user, UUID.randomUUID());
+    }
+
+    /**
+     * Refresh token rotation + reuse detection:
+     * her kullanımda eski token iptal edilir ve aynı aileden yenisi üretilir.
+     * Daha önce iptal edilmiş bir token tekrar gelirse token çalınmış kabul edilir ve tüm aile iptal edilir.
+     */
+    @Transactional(noRollbackFor = InvalidTokenException.class)
+    public AuthResult refresh(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            throw new InvalidTokenException("Oturum bulunamadı");
+        }
+        RefreshToken stored = refreshTokenRepository.findByTokenHash(hashToken(rawRefreshToken))
+                .orElseThrow(() -> new InvalidTokenException("Geçersiz oturum"));
+
+        if (stored.isRevoked()) {
+            if (stored.wasRotatedWithin(ROTATION_GRACE)
+                    && refreshTokenRepository.existsByFamilyIdAndRevokedFalseAndExpiresAtAfter(
+                    stored.getFamilyId(), Instant.now())
+                    && stored.getUser().isActive()) {
+                log.debug("Grace süresi içinde eşzamanlı refresh, family={}", stored.getFamilyId());
+                return issueTokens(stored.getUser(), stored.getFamilyId());
+            }
+            int revoked = refreshTokenRepository.revokeFamily(stored.getFamilyId(), Instant.now());
+            log.warn("Refresh token yeniden kullanımı tespit edildi! userId={}, family={}, iptal edilen={}",
+                    stored.getUser().getId(), stored.getFamilyId(), revoked);
+            throw new InvalidTokenException("Oturum geçersiz kılındı, lütfen tekrar giriş yapın");
+        }
+        if (stored.isExpired()) {
+            throw new InvalidTokenException("Oturum süresi doldu");
+        }
+        User user = stored.getUser();
+        if (!user.isActive()) {
+            refreshTokenRepository.revokeFamily(stored.getFamilyId(), Instant.now());
+            throw new InvalidTokenException("Hesap aktif değil");
+        }
+
+        stored.rotate();
+        return issueTokens(user, stored.getFamilyId());
+    }
+
+    @Transactional
+    public void logout(String rawRefreshToken) {
+        if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
+            return;
+        }
+        refreshTokenRepository.findByTokenHash(hashToken(rawRefreshToken))
+                .ifPresent(token -> refreshTokenRepository.revokeFamily(token.getFamilyId(), Instant.now()));
+    }
+
+    /** Tüm cihazlardan çıkış. */
+    @Transactional
+    public void logoutAll(UUID userId) {
+        refreshTokenRepository.revokeAllForUser(userId, Instant.now());
+    }
+
+    /** Süresi 7 günden uzun süre önce dolmuş token kayıtlarını temizler (tablo şişmesini önler). */
+    @Scheduled(cron = "${security.refresh-token.cleanup-cron:0 17 3 * * *}")
+    @Transactional
+    public void purgeExpiredTokens() {
+        int deleted = refreshTokenRepository.deleteExpiredBefore(Instant.now().minus(Duration.ofDays(7)));
+        if (deleted > 0) {
+            log.info("{} adet süresi dolmuş refresh token silindi", deleted);
+        }
+    }
+
+    public Duration getRefreshTtl() {
+        return refreshTtl;
+    }
+
+    private AuthResult issueTokens(User user, UUID familyId) {
         String accessToken = jwtService.generateAccessToken(user.getId(), user.getUsername());
-        String rawRefreshToken= generateSecureRandomToken();
-        String refreshHash= hashToken(rawRefreshToken);
-        RefreshToken refreshToken = new RefreshToken(user,refreshHash,Instant.now().plusSeconds(REFRESH_TOKEN_TTL_DAYS*86400));
-        refreshTokenRepository.save(refreshToken);
-        return new AuthResponse(
-         accessToken,rawRefreshToken,jwtService.getAccessTokenTtlSeconds(),user.getId(), user.getUsername());
+        String rawRefreshToken = generateSecureRandomToken();
+        refreshTokenRepository.save(new RefreshToken(
+                user, hashToken(rawRefreshToken), familyId, Instant.now().plus(refreshTtl)));
+        var body = new AuthResponse(accessToken, jwtService.getAccessTokenTtlSeconds(), UserSummary.from(user));
+        return new AuthResult(body, rawRefreshToken);
     }
+
     private String generateSecureRandomToken() {
-        byte[] bytes = new byte[64];
+        byte[] bytes = new byte[48];
         secureRandom.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    private String hashToken(String token){
-    try{
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        return Base64.getEncoder().encodeToString(digest.digest(token.getBytes()));
-
-    }catch (Exception e){
-        throw new IllegalStateException("token hash oluşturulamadı",e);
+    static String hashToken(String token) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return Base64.getEncoder().encodeToString(digest.digest(token.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 mevcut değil", e);
+        }
     }
-
-
-    }
-
-
-
-
-
-
-
-
-
-
 }

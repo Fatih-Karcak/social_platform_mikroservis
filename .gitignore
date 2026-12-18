@@ -1,0 +1,7 @@
+.env
+**/target/
+**/node_modules/
+frontend/dist/
+.idea/
+*.iml
+.DS_Store
