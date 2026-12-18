@@ -17,9 +17,11 @@ COPY messaging-service/pom.xml messaging-service/
 COPY notification-service/pom.xml notification-service/
 COPY platform-common/src platform-common/src
 COPY ${SERVICE}/src ${SERVICE}/src
-# Testler CI'da (mvn verify) koşar; imaj derlemesi yalnızca paketler. ~/.m2 önbelleği derlemeler arasında korunur.
+# Testler CI'da (mvn verify) koşar; imaj derlemesi yalnızca paketler. ~/.m2 önbelleği (cache mount) tüm servis
+# imajları arasında paylaşılır: servisler sırayla derlenirse bağımlılıklar yalnızca bir kez indirilir.
+# -U: önbellekte "indirilemedi" olarak işaretlenmiş eserler (ör. geçici 429) bir sonraki derlemede yeniden denenir.
 RUN --mount=type=cache,target=/root/.m2 test -n "${SERVICE}" \
- && mvn -B -q -DskipTests -pl "${SERVICE}" -am package \
+ && mvn -B -q -U -DskipTests -pl "${SERVICE}" -am package \
  && cp "${SERVICE}"/target/*.jar app.jar \
  && java -Djarmode=tools -jar app.jar extract --layers --launcher --destination /layers
 
