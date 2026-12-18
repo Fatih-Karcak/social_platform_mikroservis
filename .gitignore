@@ -7,3 +7,4 @@ frontend/dist/
 .DS_Store
 backups/
 compose-logs.txt
+ci-build.override.yml

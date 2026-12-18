@@ -95,14 +95,29 @@ jobs:
         run: ./scripts/generate-env.sh
       - name: Validate compose
         run: docker compose config -q
-      # Sırayla: paralel derlemede 7 imaj aynı anda Maven Central'dan tüm bağımlılıkları indirir ve paylaşılan
-      # runner IP'leri 429 (Too Many Requests) alır. Sıralı derlemede ilk imaj ~/.m2 cache mount'unu doldurur,
-      # sonrakiler yalnızca farkı indirir.
-      - name: Build images (production Dockerfiles, one at a time)
+      # Maven Central, paylaşımlı runner IP'lerinden imaj İÇİNDE yapılan toplu indirmeleri reddediyor (429, ardından
+      # 404). Bağımlılıklar runner'da, backend işlerinin de kullandığı actions önbelleğiyle çözülür ve imaj
+      # derlemesine "m2-seed" bağlamı olarak verilir; Dockerfile'ın kendisi değişmeden üretimdekiyle aynıdır.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Resolve Maven dependencies on the runner
+        run: mvn -B -ntp -q -DskipTests package
+      - name: Build images (production Dockerfiles, seeded, one at a time)
         run: |
-          for svc in $(docker compose config --format json | jq -r '.services | to_entries[] | select(.value.build) | .key'); do
+          services=$(docker compose config --format json | jq -r '.services | to_entries[] | select(.value.build.dockerfile == "docker/service.Dockerfile") | .key')
+          {
+            echo "services:"
+            for svc in $services; do
+              echo "  $svc: { build: { additional_contexts: { m2-seed: \"$HOME/.m2/repository\" } } }"
+            done
+          } > ci-build.override.yml
+          cat ci-build.override.yml
+          for svc in $services web; do
             echo "::group::build $svc"
-            docker compose build "$svc"
+            docker compose -f docker-compose.yml -f ci-build.override.yml build "$svc"
             echo "::endgroup::"
           done
       - name: Scan built images (Trivy; CRITICAL that have a fix)

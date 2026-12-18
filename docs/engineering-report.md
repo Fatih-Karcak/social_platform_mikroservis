@@ -14,9 +14,13 @@ Scope: the work on branch `claude/ecstatic-mccarthy-li3v4h` after PR #1's first 
 | Outbox / consumer lag after load | 0 unpublished rows, 0 lag |
 | `backup.sh` → `verify-backup.sh` | every table and collection count matched the manifest (20 entries) |
 | `restore.sh --yes` on a disposable stack | data written after the backup was removed, a deleted MinIO object came back, counts matched the manifest, all services healthy afterwards |
+| Production Dockerfile, all 7 Java images (seeded from a local Maven repository, see below) | built; images run healthy as the non-root `app` user |
+| Playwright E2E on those production-built images | 12 / 12 in 5 consecutive full runs. One earlier run had 1 failure (the a11y test) right after the gateway was restarted twice; its cause wasn't captured and it hasn't reproduced. |
+| Gateway redeploy with a new IP | old nginx config: **502** until web restarts; fixed config: **201** (both measured) |
 | gitleaks over the full git history | no leaks |
 | Trivy config scan (Dockerfiles, compose) | 1 HIGH (DS002, web image USER) → fixed → **0** |
 | `npm audit` (all deps) | 0 vulnerabilities |
+| Trivy dependency scan (in GitHub CI) | 2 HIGH: pgjdbc CVE-2026-54291 and minio-java CVE-2025-59952 → upgraded to 42.7.12 / 8.6.0 → **0** |
 
 ## 2. Security findings and their regression tests
 
@@ -29,6 +33,8 @@ Scope: the work on branch `claude/ecstatic-mccarthy-li3v4h` after PR #1's first 
 | S5 | Events published fire-and-forget after commit could be lost on a crash | Medium (integrity) | Transactional outbox in all producers | `UserServiceIT`, `FeedServiceIT`, `MessagingServiceIT.relayPublishes…` |
 | S6 | A poison Kafka record blocked its partition forever | Medium (availability) | Exponential backoff → `<topic>.DLT` | `NotificationFlowIT`, `FeedServiceIT` poison tests |
 | S7 | Web image did not declare a non-root USER (the base was already uid 101) | Low | `USER 101` | Trivy config in CI |
+| S8 | Vulnerable dependencies: pgjdbc SCRAM-SHA-256-PLUS downgrade (MITM), minio-java XML tag value substitution | High | pgjdbc 42.7.12, minio 8.6.0 | Trivy fs scan gates CI |
+| S9 | nginx resolved the gateway once at startup, so every gateway redeploy gave 502s until web restarted | Medium (availability) | `resolver` + `resolve` upstream (nginx ≥ 1.27.3) | Measured manually (above); not automated |
 
 Earlier fixes from 24cbb99 (IDOR in notifications, unauthenticated messaging endpoints, a shared cache leaking per-user data, upload hardening, timing-safe login) remain covered by the IDOR E2E test and `MessagingServiceIT.outsiderCannotReadWriteOrProbeConversation`.
 
@@ -56,9 +62,10 @@ Earlier fixes from 24cbb99 (IDOR in notifications, unauthenticated messaging end
 
 ## 4. Partial: done, but not fully verified here
 
-- **The CI workflow has not run on GitHub.** Nothing was pushed, per your instructions. Its YAML parses and each command was run locally, but a CI run is still needed.
-- **The production Dockerfiles were not built in this sandbox.** Docker builds here cannot reach Maven Central or npm. The E2E stack used the same runtime images with jars built outside Docker. The CI `e2e` job builds the real Dockerfiles.
-- **No Trivy dependency (CVE) scan was run.** Its vulnerability database host is blocked here. `npm audit` was clean; Maven dependencies have not been CVE-scanned yet. CI will do this, and it may surface findings.
+- **CI on GitHub:** backend, frontend and security jobs pass. At the time of writing, the e2e job has not yet passed on GitHub; it has to be green on the PR before it counts.
+- **Docker builds and Maven Central.** Inside Docker builds, Central refused bulk downloads, both from this sandbox and from GitHub's shared runner IPs (first 429, then 404). `docker/service.Dockerfile` therefore accepts an optional `m2-seed` build context. CI resolves dependencies on the runner, with the same cache the backend jobs use, and seeds the builds with that repository. Without a seed the Dockerfile still resolves from Central as before. The seeded path was verified here; the unseeded path was not, since Central is unreachable from this sandbox.
+- **The web image was not rebuilt here** (npm is unreachable from Docker builds in this sandbox). The nginx fix was verified by loading the new config into the running web container.
+- **Trivy dependency (CVE) scan:** it couldn't run in this sandbox (its database host is blocked). On GitHub it found 2 HIGH issues, both now fixed (S8).
 - **The load numbers come from one shared 4-vCPU host** running both the stack and k6. They are a baseline, not a capacity figure. Multi-instance fanout is implemented but was not load-tested with two instances.
 
 ## 5. Known limitations (documented, not fixed)
