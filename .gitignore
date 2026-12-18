@@ -5,3 +5,5 @@ frontend/dist/
 .idea/
 *.iml
 .DS_Store
+backups/
+compose-logs.txt

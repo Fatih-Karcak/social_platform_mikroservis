@@ -10,6 +10,7 @@ Gönderi, beğeni, yorum, takip, gerçek zamanlı mesajlaşma ve anlık bildirim
 - [Olaylar (Kafka)](#olaylar-kafka)
 - [Ölçeklenebilirlik ve doğruluk](#ölçeklenebilirlik-ve-doğruluk)
 - [Test ve CI](#test-ve-ci)
+- [İşletim, mesajlaşma ve performans belgeleri](#belgeler)
 - [Bilinen sınırlamalar / yol haritası](#bilinen-sınırlamalar--yol-haritası)
 
 ## Mimari
@@ -25,8 +26,8 @@ Gönderi, beğeni, yorum, takip, gerçek zamanlı mesajlaşma ve anlık bildirim
  user-service  feed-service  messaging-service  notification-svc  media-service
  PostgreSQL    PostgreSQL    MongoDB + STOMP    MongoDB + STOMP   PostgreSQL + MinIO
    │               ▲   │          │                  ▲                 │
-   └── user.* ─────┘   └ post.* ──┴─ message.sent ───┘◀── media.processed
-                         Apache Kafka 4 (KRaft)
+   └── user.* ─────┘   └ post.* ─────────────────────┘◀── media.processed
+                         Apache Kafka 4 (KRaft)   ·   Redis pub/sub: servisler arası gerçek zamanlı fanout
 ```
 
 | Servis | Sorumluluk | Depo |
@@ -44,14 +45,14 @@ Gönderi, beğeni, yorum, takip, gerçek zamanlı mesajlaşma ve anlık bildirim
 
 Gereksinim: Docker (Compose v2).
 
+Rastgele parolalar ve ES256 JWT anahtar çifti içeren `.env` üretin (var olan dosyanın üzerine yazmaz):
+
 ```bash
-cp .env.example .env
+./scripts/generate-env.sh
 ```
 
-`.env` içindeki **tüm** parolaları ve `JWT_SECRET`'ı değiştirin (`openssl rand -base64 48`). Ardından:
-
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 Uygulama: <http://localhost:3000>. Yalnızca `web` servisi dışarıya açılır; veritabanları, Kafka, Redis ve iç servisler izole `backend` ağındadır.
@@ -74,6 +75,18 @@ Altyapıyı Docker'da, servisleri IDE'den çalıştırmak için önce altyapı s
 docker compose up -d postgres mongo redis kafka minio eureka-server
 ```
 
+Backend tek bir Maven reaktörüdür (`platform-common` ortak modülü + servisler). Tüm testler (birim + Docker gerektiren Testcontainers entegrasyon testleri):
+
+```bash
+mvn -B verify
+```
+
+Tek servis (ortak modülle birlikte):
+
+```bash
+mvn -B -pl messaging-service -am verify
+```
+
 Önyüz (Vite, `/api` ve `/ws` isteklerini `localhost:8080`'deki gateway'e vekiller):
 
 ```bash
@@ -84,14 +97,14 @@ cd frontend && npm ci && npm run dev
 
 | Konu | Uygulama |
 |---|---|
-| **Access token** | 15 dk ömürlü HS256 JWT (`iss`, `type=access`, `jti`, 30 sn saat kayması toleransı). Tarayıcıda **yalnızca bellekte** tutulur; `localStorage` kullanılmaz, XSS ile kalıcı çalınamaz. |
+| **Access token** | 15 dk ömürlü **ES256** JWT (`kid`, `iss`, `type=access`, `jti`, 30 sn saat kayması toleransı). Özel anahtar yalnızca user-service'te; diğer servisler yalnızca public anahtarla doğrular, `kid` ile kesintisiz anahtar rotasyonu ([docs/operations.md](docs/operations.md)). `logout-all` ve refresh token yeniden kullanımı, Redis'teki "bu andan önceki token'lar geçersiz" kaydıyla mevcut access token'ları da tüm servislerde iptal eder. Tarayıcıda **yalnızca bellekte** tutulur; `localStorage` kullanılmaz, XSS ile kalıcı çalınamaz. |
 | **Refresh token** | `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth` cookie. Veritabanında yalnızca SHA-256 özeti saklanır. Her kullanımda **rotation**; iptal edilmiş bir token yeniden kullanılırsa tüm token ailesi iptal edilir (çalıntı tespiti). Eşzamanlı sekmeler için 10 sn tolerans penceresi ve istemcide tek-uçuş + `navigator.locks`. |
 | **CSRF** | Cookie'li uçlar (`refresh`, `logout`) ek olarak `X-Requested-With` başlığı ister; diğer tüm uçlar `Authorization` başlığıyla çalıştığı için CSRF'e kapalıdır. |
 | **Kimlik sahteciliği** | Gateway, istemciden gelen `X-User-Id`/`X-Username` başlıklarını siler ve doğrulanmış JWT'den yeniden üretir. Servisler yine de JWT'yi **kendileri de doğrular** (derinlemesine savunma); hiçbir uç kullanıcı kimliğini parametreden almaz (IDOR yok). |
 | **Kullanıcı numaralandırma** | Bilinmeyen kullanıcı için de sahte bcrypt karşılaştırması yapılır (zamanlama farkı yok); hata mesajları geneldir. |
 | **Parolalar** | BCrypt (maliyet 12), 8–64 karakter, büyük/küçük harf ve rakam. |
 | **Rate limit** | Auth uçlarında IP başına, API'de kullanıcı başına token bucket (Redis). Gerçek IP yalnızca güvenilir vekil sayısı (`GATEWAY_TRUSTED_PROXIES`) kadar `X-Forwarded-For` atlanarak bulunur. |
-| **WebSocket** | SockJS yok; JWT URL'de değil STOMP `CONNECT` başlığında taşınır. Abonelik yalnızca `/user/queue/**`'a izinli, mesaj boyutu sınırlı, origin listesi açıkça tanımlı. |
+| **WebSocket** | SockJS yok; JWT URL'de değil STOMP `CONNECT` başlığında taşınır. SEND yalnızca `/app/**`, abonelik yalnızca `/user/queue/**`'a izinli (broker hedeflerine doğrudan yazma / başkasının kuyruğunu dinleme engelli); mesaj boyutu sınırlı, origin listesi açıkça tanımlı. Süresi dolan veya iptal edilen token'la **dinlemedeki** oturum bir sonraki itmede kapatılır. |
 | **Dosya yükleme** | OWASP önerileri: istemcinin `Content-Type`'ına güvenilmez, sihirli baytlarla JPEG/PNG/GIF beyaz listesi; çözmeden önce boyut kontrolü (decompression bomb); yeniden kodlanarak **EXIF/GPS dahil tüm metadata silinir**; nesne anahtarı rastgele UUID; bucket private; dosyalar `nosniff` + `sandbox` CSP ile gateway üzerinden sunulur. |
 | **XSS** | React escape eder; `dangerouslySetInnerHTML` ESLint ile yasak; bağlantılar yalnızca `http(s)` ve `rel="noopener noreferrer nofollow ugc"`. nginx katı CSP (`script-src 'self'`, `frame-ancestors 'none'`), HSTS, `nosniff`, `Referrer-Policy`, `Permissions-Policy`. |
 | **Hata yanıtları** | RFC 9457 Problem Details; stack trace / iç ayrıntı sızdırılmaz. Yetkisiz kaynaklara 404 dönülür (varlık ifşa edilmez). |
@@ -117,12 +130,15 @@ Tüm uçlar `/api/v1` altında, gateway (veya web) üzerinden. Sayfalı listeler
 
 | Topic | Üretici | Tüketici |
 |---|---|---|
-| `user.registered`, `user.followed`, `user.unfollowed` | user | notification, feed (takip projeksiyonu) |
+| `user.registered` (compacted) | user | notification |
+| `user.follows` (`UserFollowed` / `UserUnfollowed`, takip edilene göre anahtarlı → aynı çiftin takip/bırakma sırası korunur) | user | feed (takip projeksiyonu), notification |
 | `post.created`, `post.liked`, `post.commented` | feed | notification |
-| `message.sent` | messaging | notification |
+| `message.sent` | messaging | — (analitik/entegrasyon için) |
 | `media.processed` | media | — |
 
-Olaylar **yalnızca veritabanı işlemi commit edildikten sonra** yayınlanır (`@TransactionalEventListener(AFTER_COMMIT)`); geri alınan işlem için hayalet bildirim oluşmaz. Her olay bir `eventId` taşır; tüketici tarafında benzersiz `dedupKey` ile **tekrar işleme karşı idempotent**tir. Üreticiler idempotent, tüketiciler üstel geri çekilmeli hata işleyiciye ve paket beyaz listeli JSON deserializer'a sahiptir.
+- **Transactional outbox:** olay, iş verisiyle **aynı veritabanı işleminde** outbox tablosuna yazılır (messaging'de mesaj belgesindeki `published` bayrağı); ayrı bir relay Kafka onayından sonra yayınlandı işaretler. Commit ile yayın arasında çökme olayı kaybettirmez; geri alınan işlem olay üretmez. Çok instance'ta tek yayıncı (PostgreSQL'de `pg_try_advisory_xact_lock`, messaging'de kiralama belgesi); böylece aynı anahtarın olayları sırasını korur.
+- **At-least-once + idempotent tüketim:** her olay bir `eventId` taşır; tüketiciler benzersiz anahtarla tekrarları ayıklar.
+- **Ölü mektup:** üstel geri çekilmeden sonra işlenemeyen kayıt `<topic>.DLT`'ye taşınır, bölüm tıkanmaz. İşlemler: [docs/operations.md](docs/operations.md#ölü-mektup-dlt-işlemleri).
 
 ## Ölçeklenebilirlik ve doğruluk
 
@@ -130,25 +146,33 @@ Olaylar **yalnızca veritabanı işlemi commit edildikten sonra** yayınlanır (
 - **Atomik sayaçlar**: beğeni/yorum sayıları `UPDATE ... SET n = n + 1`; beğeni `INSERT ... ON CONFLICT DO NOTHING` ile yarış koşulsuz ve idempotent.
 - **N+1 yok**: sayfa başına tek sorguyla “beğendim mi?” bilgisi.
 - **Kullanıcıya özel veri paylaşımlı önbelleğe konmaz** (eski Redis cache'i bir kullanıcının beğeni bilgisini diğerine sızdırıyordu).
-- **Mesajlaşma**: istemci üretimli `clientMessageId` ile idempotent gönderim, iyimser arayüz, `directKey` benzersiz indeksiyle yarışsız birebir sohbet oluşturma, okunmamış sayacı.
+- **Mesajlaşma**: sohbet başına atomik `seq` ile toplam sıra, `clientMessageId` ile idempotent gönderim (WS → REST yedeği), monoton okundu/iletildi filigranları (✓ / ✓✓), istemcide boşluk tespiti ve REST ile tamamlama, yeniden bağlanınca yakalama, Redis pub/sub ile çok instance'lı fanout. Garantiler: [docs/messaging.md](docs/messaging.md).
 - **Virtual threads**, graceful shutdown, readiness/liveness probları, Prometheus metrikleri.
 - Önyüz: route bazlı code splitting, TanStack Query ile önbellek ve iyimser güncellemeler, sekmeler arası oturum senkronu (BroadcastChannel), erişilebilirlik (skip link, ARIA, `prefers-reduced-motion`), koyu tema.
 
 ## Test ve CI
 
-```bash
-cd user-service && mvn test
-```
+| Katman | Kapsam | Komut |
+|---|---|---|
+| Birim | Servis mantığı, JWT doğrulama, STOMP yetkilendirme, önyüz önbellek/boşluk hesabı | `mvn -B test`, `cd frontend && npm test` |
+| Entegrasyon (Testcontainers: PostgreSQL, MongoDB, Redis, Kafka, MinIO) | Outbox → Kafka, eşzamanlılık (beğeni, takip, kayıt, mesaj seq), DLT, refresh token yeniden kullanımı, WebSocket yetkilendirme ve oturum iptali, medya işleme kurtarma | `mvn -B verify` |
+| Uçtan uca (Playwright, çalışan yığına karşı) | Kayıt, XSS, beğeni → bildirim, gerçek zamanlı sohbet, okundu bilgisi, kesinti sonrası yakalama, kaybolan çerçeve, IDOR, `logout-all` | `cd frontend && E2E_BASE_URL=http://localhost:3000 npm run e2e` |
+| Erişilebilirlik | axe-core, WCAG 2.1 AA (ciddi/kritik ihlal yok) | E2E ile birlikte |
+| Yük (k6) | HTTP karışık yük, sohbet uçtan uca gecikmesi | [docs/performance.md](docs/performance.md) |
 
-```bash
-cd frontend && npm run lint && npm run typecheck && npm test && npm run build
-```
+GitHub Actions (`.github/workflows/ci.yml`): modül başına `mvn verify`; önyüz lint/typecheck/test/build ve `npm audit`; gitleaks (tüm geçmiş), Trivy bağımlılık ve Dockerfile taraması; üretim Dockerfile'larıyla imaj derleme + imaj taraması, tüm yığınla Playwright E2E ve yedek + geri yükleme doğrulaması.
 
-GitHub Actions (`.github/workflows/ci.yml`) her servisi ayrı ayrı test eder, önyüzü lint/typecheck/test/build eder, `npm audit` çalıştırır ve tüm Docker imajlarını derler.
+## Belgeler
+
+- [docs/operations.md](docs/operations.md) — dağıtım, geri alma, göç kuralları, yedekleme/geri yükleme, anahtar rotasyonu, DLT, izleme
+- [docs/messaging.md](docs/messaging.md) — mesajlaşma teslimat garantileri ve bunları kanıtlayan testler
+- [docs/performance.md](docs/performance.md) — ölçüm sonuçları ve yeniden çalıştırma
 
 ## Bilinen sınırlamalar / yol haritası
 
-- **Transactional outbox**: olaylar commit sonrası yayınlanıyor; commit ile yayın arasında süreç çökerse olay kaybolabilir. Üretim için Debezium/outbox tablosu önerilir.
-- **STOMP simple broker** tek düğümde çalışır. Servisleri yatay ölçeklemek için RabbitMQ/ActiveMQ broker relay (veya Redis pub/sub) gerekir.
-- **JWT simetrik (HS256)**: tüm servisler aynı sırrı paylaşır. Çok ekipli ortamda RS256/EdDSA + JWKS'e geçilmeli ve anahtar rotasyonu eklenmeli.
-- Henüz yok: e-posta doğrulama, parola sıfırlama, 2FA/passkey, içerik moderasyonu/raporlama, engelleme, Testcontainers ile entegrasyon testleri, Playwright ile uçtan uca testler.
+- Okunmamış rozeti yalnızca yüklenmiş sohbet sayfalarını toplar (sunucu tarafı toplam sayaç yok).
+- Mesaj `seq` boşlukları (başarısız ekleme) okunmamış sayısını boşluk kadar artırabilir; veri kaybı yoktur.
+- DLT yeniden oynatma için hazır araç yok (elle; idempotent tüketim sayesinde güvenli).
+- GitHub Actions sürüm etiketiyle sabitlenmiştir, commit SHA ile değil (tarayıcı imajları digest ile sabittir).
+- Redis yedeklenmez; kaybında `logout-all` iptalleri en fazla bir access token ömrü kadar unutulabilir.
+- Henüz yok: e-posta doğrulama, parola sıfırlama, 2FA/passkey, içerik moderasyonu/raporlama, engelleme, push bildirim.
