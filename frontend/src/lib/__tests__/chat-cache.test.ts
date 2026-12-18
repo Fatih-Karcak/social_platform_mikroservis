@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   applyMessageToConversation,
   applyReceipt,
+  contiguousSeq,
   deliveryState,
   markFailedIn,
+  markVerified,
   mergeMessage,
   newestSeq,
   removeMessageFrom,
+  resetSyncState,
   type MessagePages,
 } from '../chat-cache'
 import type { ChatMessage, Conversation } from '../types'
@@ -137,5 +140,32 @@ describe('deliveryState', () => {
   it('bekleyen ve başarısız mesajlar', () => {
     expect(deliveryState(msg(undefined, { senderId: ME, pending: true }), conversation(), ME)).toBe('pending')
     expect(deliveryState(msg(undefined, { senderId: ME, failed: 'x' }), conversation(), ME)).toBe('failed')
+  })
+})
+
+describe('contiguousSeq (boşluk tespiti)', () => {
+  it('REST ile hiç yüklenmemiş sohbet için senkron yapılmaz', () => {
+    expect(contiguousSeq('never', pages([msg(3)]))).toBeUndefined()
+  })
+
+  it('doğrulanmış sıradan ardışık canlı mesajlar boyunca ilerler, ilk boşlukta durur', () => {
+    markVerified('g1', 10)
+    expect(contiguousSeq('g1', pages([msg(10), msg(9)]))).toBe(10)
+    // 11 ve 12 geldi, 13 kayıp/gecikmiş, 14 geldi
+    expect(contiguousSeq('g1', pages([msg(14), msg(12), msg(11), msg(10)]))).toBe(12)
+  })
+
+  it('sunucunun doğruladığı aralıktaki kalıcı boşluklar senkronu tıkamaz', () => {
+    // 5 hiç yazılmamış (tahsis edilip kullanılmayan seq): REST 6'ya kadar döndü → doğrulandı
+    markVerified('g2', 6)
+    expect(contiguousSeq('g2', pages([msg(7), msg(6), msg(4)]))).toBe(7)
+  })
+
+  it('doğrulanmış sıra yalnızca ileri gider', () => {
+    markVerified('g3', 8)
+    markVerified('g3', 3)
+    expect(contiguousSeq('g3', pages([]))).toBe(8)
+    resetSyncState()
+    expect(contiguousSeq('g3', pages([]))).toBeUndefined()
   })
 })

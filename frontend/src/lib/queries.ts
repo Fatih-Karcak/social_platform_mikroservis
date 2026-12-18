@@ -11,6 +11,7 @@ import {
   allConversations,
   applyReceipt,
   chatKeys,
+  markVerified,
   updateConversation,
   type ConversationPages,
 } from './chat-cache'
@@ -281,11 +282,15 @@ export function useConversation(conversationId: string) {
 export function useMessages(conversationId: string) {
   return useInfiniteQuery({
     queryKey: chatKeys.messages(conversationId),
-    queryFn: ({ pageParam, signal }) =>
-      api<ChatMessage[]>(
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await api<ChatMessage[]>(
         `/api/v1/conversations/${conversationId}/messages${qs({ before: pageParam, limit: MESSAGE_PAGE })}`,
         { signal },
-      ),
+      )
+      // En yeni sayfa sunucunun o anki durumudur: bu sıraya kadar önbellek tamdır
+      if (pageParam === null) markVerified(conversationId, page[0]?.seq ?? 0)
+      return page
+    },
     initialPageParam: null as number | null,
     // Sunucu yeniden eskiye döner: sonraki sayfa, bu sayfadaki en eski sıranın öncesidir
     getNextPageParam: (last) => (last.length < MESSAGE_PAGE ? null : (last[last.length - 1]?.seq ?? null)),
@@ -304,9 +309,11 @@ export async function fetchMessagesAfter(conversationId: string, afterSeq: numbe
     )
     result.push(...page)
     const last = page[page.length - 1]
+    if (last?.seq !== undefined) cursor = last.seq
     if (page.length < 100 || last?.seq === undefined) break
-    cursor = last.seq
   }
+  // Dönen aralıktaki eksik sıralar gerçek boşluktur: tekrar istenmez
+  markVerified(conversationId, cursor)
   return result
 }
 

@@ -65,7 +65,38 @@ export function markFailedIn(data: MessagePages | undefined, clientMessageId: st
   }
 }
 
-/** Önbellekteki en yüksek onaylanmış sıra: yeniden bağlanınca bundan sonrası istenir. */
+/**
+ * Senkron durumu: sohbet başına sunucudan (REST) doğrulanmış en yüksek sıra. Bu sıraya kadar önbellek
+ * tamdır; aradaki boşluklar gerçek boşluktur (ör. yarışta tahsis edilip kullanılmayan seq).
+ * Bunun üstündeki mesajlar canlı olaylarla gelir ve SIRASIZ ya da EKSİK olabilir: Redis pub/sub en fazla
+ * bir kez iletir, eşzamanlı gönderimler sıra dışı yayınlanabilir.
+ */
+const verifiedSeq = new Map<string, number>()
+
+export function markVerified(conversationId: string, seq: number): void {
+  verifiedSeq.set(conversationId, Math.max(verifiedSeq.get(conversationId) ?? 0, seq))
+}
+
+export function resetSyncState(): void {
+  verifiedSeq.clear()
+}
+
+/**
+ * Önbelleğin boşluksuz olduğu en yüksek sıra: doğrulanmış sıradan başlayıp ardışık mesajlar boyunca ilerler.
+ * Yeniden bağlanınca veya boşluk görülünce {@code after} bundan istenir. Sohbet henüz REST ile hiç
+ * yüklenmediyse undefined (senkronlanacak bir şey yok).
+ */
+export function contiguousSeq(conversationId: string, data: MessagePages | undefined): number | undefined {
+  const verified = verifiedSeq.get(conversationId)
+  if (verified === undefined || !data) return undefined
+  const present = new Set<number>()
+  for (const page of data.pages) for (const m of page) if (m.seq !== undefined && m.seq > verified) present.add(m.seq)
+  let seq = verified
+  while (present.has(seq + 1)) seq++
+  return seq
+}
+
+/** Önbellekteki en yüksek onaylanmış sıra. */
 export function newestSeq(data: MessagePages | undefined): number {
   let max = 0
   for (const page of data?.pages ?? []) for (const m of page) if (m.seq !== undefined && m.seq > max) max = m.seq

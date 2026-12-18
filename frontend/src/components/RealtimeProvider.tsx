@@ -8,9 +8,10 @@ import {
   applyMessageToConversation,
   applyReceipt,
   chatKeys,
+  contiguousSeq,
   markMessageFailed,
   moveConversationToTop,
-  newestSeq,
+  resetSyncState,
   updateConversation,
   upsertMessage,
   type MessagePages,
@@ -29,21 +30,27 @@ interface PendingSend {
   reject: (error: Error) => void
 }
 
+/** Boşluk görülen sohbet için bu kadar beklenir: sıra dışı gelen mesaj genellikle hemen arkasından ulaşır. */
+const GAP_FILL_DELAY_MS = 1_500
+
+/** Önbelleğin boşluksuz olduğu yerden sonrasını REST ile çeker (idempotent birleştirme). */
+async function fillFrom(qc: QueryClient, conversationId: string) {
+  const from = contiguousSeq(conversationId, qc.getQueryData<MessagePages>(chatKeys.messages(conversationId)))
+  if (from === undefined) return
+  try {
+    const missed = await fetchMessagesAfter(conversationId, from)
+    missed.forEach((m) => upsertMessage(qc, m))
+  } catch {
+    void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) })
+  }
+}
+
 /** Kopukluk sonrası: açık sohbetlerin kaçırılan mesajları sırayla çekilir, liste tazelenir. */
 async function catchUp(qc: QueryClient) {
   void qc.invalidateQueries({ queryKey: chatKeys.conversations })
   const cached = qc.getQueriesData<MessagePages>({ queryKey: ['messages'] })
   await Promise.all(
-    cached.map(async ([key, data]) => {
-      const conversationId = key[1]
-      if (typeof conversationId !== 'string' || !data) return
-      try {
-        const missed = await fetchMessagesAfter(conversationId, newestSeq(data))
-        missed.forEach((m) => upsertMessage(qc, m))
-      } catch {
-        void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) })
-      }
-    }),
+    cached.map(([key]) => (typeof key[1] === 'string' ? fillFrom(qc, key[1]) : Promise.resolve())),
   )
 }
 
@@ -63,6 +70,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const pending = pendingSends.current
+    const gapTimers = new Map<string, number>()
+    /** Canlı akışta boşluk varsa (kayıp veya sıra dışı) kısa süre sonra REST ile tamamlanır. */
+    const checkGap = (message: ChatMessage) => {
+      const id = message.conversationId
+      const contiguous = contiguousSeq(id, qc.getQueryData<MessagePages>(chatKeys.messages(id)))
+      if (contiguous === undefined || message.seq === undefined || message.seq <= contiguous || gapTimers.has(id)) return
+      gapTimers.set(id, window.setTimeout(() => {
+        gapTimers.delete(id)
+        void fillFrom(qc, id)
+      }, GAP_FILL_DELAY_MS))
+    }
     const isViewing = (conversationId: string) =>
       pathRef.current === `/messages/${conversationId}` && document.visibilityState === 'visible'
 
@@ -83,6 +101,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         case 'message': {
           const { message } = event
           upsertMessage(qc, message)
+          checkGap(message)
           if (message.senderId === me.id && message.clientMessageId) {
             pending.get(message.clientMessageId)?.resolve()
           }
@@ -157,6 +176,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       chatClient.current = null
       pending.forEach((p) => p.reject(new Error('Bağlantı kapandı')))
       pending.clear()
+      gapTimers.forEach((t) => window.clearTimeout(t))
+      resetSyncState()
       void chat.deactivate()
       void notifications.deactivate()
     }

@@ -61,6 +61,29 @@ test.describe('Mesajlaşma', () => {
     await expect(fatma.page.getByText('Bağlantı yeniden kuruluyor')).toBeHidden()
   })
 
+  test('canlı akışta kaybolan bir mesaj boşluk tespitiyle REST üzerinden tamamlanır', async ({ browser }) => {
+    const sender = await registerUser(browser, 'gonderen')
+    const reader = await registerUser(browser, 'okuyan')
+    const conversationId = await openConversationWith(sender, reader)
+    await sendMessage(sender.page, 'bir')
+
+    // Sunucudan gelen "iki" çerçevesi yolda düşürülür (instance'lar arası pub/sub kaybı benzetimi)
+    await reader.context.routeWebSocket(/\/ws\/chat/, (ws) => {
+      const server = ws.connectToServer()
+      server.onMessage((frame) => {
+        if (typeof frame === 'string' && frame.includes('"content":"iki"')) return
+        ws.send(frame)
+      })
+    })
+    await reader.page.goto(`/messages/${conversationId}`)
+    await expect(reader.page.getByTestId('chat-message')).toHaveText([/bir/])
+
+    await sendMessage(sender.page, 'iki')
+    await expect(sender.page.getByTestId('chat-message').last()).not.toContainText('gönderiliyor')
+    await sendMessage(sender.page, 'üç')
+    await expect(reader.page.getByTestId('chat-message')).toHaveText([/bir/, /iki/, /üç/])
+  })
+
   test('sohbete dahil olmayan kullanıcı başkasının sohbetini okuyamaz', async ({ browser }) => {
     const a = await registerUser(browser, 'a')
     const b = await registerUser(browser, 'b')
