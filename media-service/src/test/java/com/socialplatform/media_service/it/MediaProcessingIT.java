@@ -44,7 +44,7 @@ class MediaProcessingIT {
     static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:4.0.0");
     @SuppressWarnings("resource")
     static final GenericContainer<?> MINIO = new GenericContainer<>(
-            System.getProperty("it.minio.image", "pgsty/minio:latest"))
+            System.getProperty("it.minio.image", "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"))
             .withCommand("server", "/data")
             .withEnv("MINIO_ROOT_USER", "it-access")
             .withEnv("MINIO_ROOT_PASSWORD", "it-secret-key-123")

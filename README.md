@@ -65,7 +65,7 @@ docker compose --profile tools up -d
 
 Kafka UI: <http://127.0.0.1:8090>, Mongo Express: <http://127.0.0.1:8091>.
 
-> MinIO'nun resmi imajı `quay.io` üzerindedir. Bu kayıt defterine erişiminiz yoksa `.env` içinde `MINIO_IMAGE` ile S3 uyumlu başka bir imaj seçebilirsiniz.
+> MinIO resmi Docker imajı yayınlamayı bıraktı; varsayılan, bakımı süren topluluk derlemesi `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` (sürüm etiketiyle sabit). İsterseniz `.env` içinde `MINIO_IMAGE` ile S3 uyumlu başka bir imaj seçebilirsiniz.
 
 ## Geliştirme ortamı
 
