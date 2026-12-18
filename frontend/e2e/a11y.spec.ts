@@ -34,8 +34,25 @@ test('akış, profil, bildirimler ve mesajlar', async ({ browser }) => {
   await expect(a.page.getByRole('heading', { name: 'Bildirimler' })).toBeVisible()
   await audit(a.page, 'notifications')
 
-  await openConversationWith(a, b)
+  const conversationId = await openConversationWith(a, b)
   await sendMessage(a.page, 'merhaba')
   await expect(a.page.getByTestId('chat-message')).toContainText('merhaba')
   await audit(a.page, 'messages')
+
+  // "Gönderiliyor" durumu da denetlenir: sunucu onayı gecikince (ör. yeniden bağlanma) kullanıcı bu hâli görür.
+  // Gönderim çerçevesi düşürülür ve REST yedeği askıda tutulur, böylece mesaj deterministik olarak beklemede kalır.
+  await a.context.routeWebSocket(/\/ws\/chat/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((frame) => {
+      if (typeof frame === 'string' && frame.includes('/app/chat.send')) return
+      server.send(frame)
+    })
+  })
+  await a.page.route('**/api/v1/conversations/*/messages', (route) =>
+    route.request().method() === 'POST' ? new Promise<void>(() => {}) : route.continue())
+  await a.page.goto(`/messages/${conversationId}`)
+  await expect(a.page.getByTestId('chat-message')).toHaveCount(1)
+  await sendMessage(a.page, 'beklemede')
+  await expect(a.page.getByTestId('chat-message').last()).toContainText('gönderiliyor')
+  await audit(a.page, 'messages-pending')
 })

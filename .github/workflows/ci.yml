@@ -122,12 +122,15 @@ jobs:
           done
       - name: Scan built images (Trivy; CRITICAL that have a fix)
         run: |
+          # Tüm imajlar taranır, sonra başarısız olunur: ilk bulguda durmak diğer imajların bulgularını gizler.
+          failed=""
           for svc in $(docker compose config --format json | jq -r '.services | to_entries[] | select(.value.build) | .key'); do
             echo "::group::$svc"
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
-              --severity CRITICAL --ignore-unfixed --exit-code 1 "$COMPOSE_PROJECT_NAME-$svc"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache "$TRIVY_IMAGE" image \
+              --severity CRITICAL --ignore-unfixed --exit-code 1 "$COMPOSE_PROJECT_NAME-$svc" || failed="$failed $svc"
             echo "::endgroup::"
           done
+          if [ -n "$failed" ]; then echo "::error::CRITICAL vulnerabilities with a fix in:$failed"; exit 1; fi
       - name: Start stack (waits for every health check)
         run: docker compose up -d --wait --wait-timeout 600
       - uses: actions/setup-node@v4

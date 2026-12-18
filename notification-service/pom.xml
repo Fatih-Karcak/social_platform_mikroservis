@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.0.7</version> <!-- Diğer servislerle uyum için 4.1.0'dan 4.0.7'ye çekildi -->
+		<version>4.0.11</version> <!-- Tüm servislerle aynı Boot sürümü -->
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 
@@ -16,7 +16,7 @@
 	<properties>
 		<java.version>25</java.version>
 		<!-- Eureka Server ile tam uyum için sürüm eklendi -->
-		<spring-cloud.version>2025.1.2</spring-cloud.version>
+		<spring-cloud.version>2025.1.6</spring-cloud.version>
 	</properties>
 
 	<!-- Spring Cloud Sürüm Yönetimi (Eureka için zorunlu) -->

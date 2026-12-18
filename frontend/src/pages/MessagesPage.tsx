@@ -241,7 +241,7 @@ function ChatView({ conversationId }: { conversationId: string }) {
             const state = mine ? deliveryState(m, conversation.data, me.id) : undefined
             return (
               <li key={m.clientMessageId ?? m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`} data-testid="chat-message">
-                <div className={`max-w-[75%] rounded-2xl px-3.5 py-2 text-[15px] ${mine ? 'rounded-br-md bg-indigo-600 text-white' : 'rounded-bl-md bg-zinc-100 dark:bg-zinc-800'} ${m.pending ? 'opacity-60' : ''} ${m.failed ? 'ring-2 ring-red-500' : ''}`}>
+                <div className={`max-w-[75%] rounded-2xl px-3.5 py-2 text-[15px] ${mine ? 'rounded-br-md bg-indigo-600 text-white' : 'rounded-bl-md bg-zinc-100 dark:bg-zinc-800'} ${m.failed ? 'ring-2 ring-red-500' : ''}`}>
                   {!mine && conversation.data?.type === 'GROUP' && <p className="text-xs font-semibold opacity-70">@{m.senderUsername}</p>}
                   <p className="whitespace-pre-wrap break-words">{m.content}</p>
                   <p className={`mt-0.5 text-right text-[10px] ${mine ? 'text-indigo-100' : 'text-zinc-500'}`}>

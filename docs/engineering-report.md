@@ -6,7 +6,7 @@ Scope: the work on branch `claude/ecstatic-mccarthy-li3v4h` after PR #1's first 
 
 | Check | Result |
 |---|---|
-| `mvn -B clean verify` (full reactor, unit + Testcontainers IT against real PostgreSQL 17, MongoDB 8, Redis 7.4, Kafka 4, MinIO) | **BUILD SUCCESS: 97 tests, 0 failures, 0 skipped** |
+| `mvn -B clean verify` (full reactor, unit + Testcontainers IT against real PostgreSQL 17, MongoDB 8, Redis 7.4, Kafka 4, MinIO) | **BUILD SUCCESS: 97 tests, 0 failures** after the Spring Boot 4.0.11 / Cloud 2025.1.6 upgrade; plus 2 new gateway tests (api-gateway: 9 / 9) |
 | Frontend `tsc`, `eslint`, `vitest` | clean / clean / **39 passed** |
 | Playwright E2E + axe (WCAG 2.1 AA) against the full compose stack | **12 / 12 passed** (chromium plus a Pixel 7 smoke run) |
 | k6 HTTP mix, 40 VUs, 60 s | 4,832 requests, **0 errors**, p95 18.1 ms, p99 128.9 ms |
@@ -15,12 +15,12 @@ Scope: the work on branch `claude/ecstatic-mccarthy-li3v4h` after PR #1's first 
 | `backup.sh` → `verify-backup.sh` | every table and collection count matched the manifest (20 entries) |
 | `restore.sh --yes` on a disposable stack | data written after the backup was removed, a deleted MinIO object came back, counts matched the manifest, all services healthy afterwards |
 | Production Dockerfile, all 7 Java images (seeded from a local Maven repository, see below) | built; images run healthy as the non-root `app` user |
-| Playwright E2E on those production-built images | 12 / 12 in 5 consecutive full runs. One earlier run had 1 failure (the a11y test) right after the gateway was restarted twice; its cause wasn't captured and it hasn't reproduced. |
+| Playwright E2E on the production-built images (after all fixes below) | **12 / 12** in 4 consecutive runs, plus a run right after recreating the gateway. Earlier intermittent a11y failures were a real bug (A1), now fixed and covered |
 | Gateway redeploy with a new IP | old nginx config: **502** until web restarts; fixed config: **201** (both measured) |
 | gitleaks over the full git history | no leaks |
 | Trivy config scan (Dockerfiles, compose) | 1 HIGH (DS002, web image USER) → fixed → **0** |
 | `npm audit` (all deps) | 0 vulnerabilities |
-| Trivy dependency scan (in GitHub CI) | 2 HIGH: pgjdbc CVE-2026-54291 and minio-java CVE-2025-59952 → upgraded to 42.7.12 / 8.6.0 → **0** |
+| Trivy scans in GitHub CI | Dependency scan: 2 HIGH (pgjdbc, minio-java). Image scan: 4 CRITICAL in the gateway (Netty, Bouncy Castle, Spring Framework ×2). All fixed by upgrades (S8, S10); the CRITICAL fix still needs a green CI run to confirm |
 
 ## 2. Security findings and their regression tests
 
@@ -35,6 +35,9 @@ Scope: the work on branch `claude/ecstatic-mccarthy-li3v4h` after PR #1's first 
 | S7 | Web image did not declare a non-root USER (the base was already uid 101) | Low | `USER 101` | Trivy config in CI |
 | S8 | Vulnerable dependencies: pgjdbc SCRAM-SHA-256-PLUS downgrade (MITM), minio-java XML tag value substitution | High | pgjdbc 42.7.12, minio 8.6.0 | Trivy fs scan gates CI |
 | S9 | nginx resolved the gateway once at startup, so every gateway redeploy gave 502s until web restarted | Medium (availability) | `resolver` + `resolve` upstream (nginx ≥ 1.27.3) | Measured manually (above); not automated |
+| S10 | 4 CRITICAL CVEs in the gateway image: Netty SNI routing bypass (CVE-2026-75595), Bouncy Castle name-constraints bypass (CVE-2026-8763), Spring WebFlux SSE stream corruption and header-predicate bypass (CVE-2026-47890/47892) | Critical | Spring Boot 4.0.7 → 4.0.11, Spring Cloud 2025.1.2 → 2025.1.6 (Netty 4.2.22, BC 1.85.2, Spring 7.0.12, pgjdbc 42.7.15) | Trivy image scan gates CI |
+| S11 | After the upgrade, the gateway's new WebSocket origin check rejected every real-time connection (403) behind nginx, because Host ≠ Origin. Setting no allowlist is not safe either: the check exists to stop cross-site WebSocket hijacking | High (availability) | `spring.cloud.gateway.server.webflux.websocket.allowed-origins` = the CORS origin list | `WebSocketOriginPolicyTest`: allowed origin passes, foreign origin gets 403; verified to **fail** without the setting |
+| A1 | Accessibility: a message bubble in the "sending…" state was rendered at 60 % opacity, so its text failed WCAG AA contrast. It showed up only when the server echo was slow, so the a11y test failed intermittently | Medium (a11y) | Pending state shown by its text label only, without opacity | `a11y.spec.ts` now audits the pending state deterministically (send frame dropped, REST held); verified to **fail** on the old bundle |
 
 Earlier fixes from 24cbb99 (IDOR in notifications, unauthenticated messaging endpoints, a shared cache leaking per-user data, upload hardening, timing-safe login) remain covered by the IDOR E2E test and `MessagingServiceIT.outsiderCannotReadWriteOrProbeConversation`.
 
@@ -65,7 +68,7 @@ Earlier fixes from 24cbb99 (IDOR in notifications, unauthenticated messaging end
 - **CI on GitHub:** backend, frontend and security jobs pass. At the time of writing, the e2e job has not yet passed on GitHub; it has to be green on the PR before it counts.
 - **Docker builds and Maven Central.** Inside Docker builds, Central refused bulk downloads, both from this sandbox and from GitHub's shared runner IPs (first 429, then 404). `docker/service.Dockerfile` therefore accepts an optional `m2-seed` build context. CI resolves dependencies on the runner, with the same cache the backend jobs use, and seeds the builds with that repository. Without a seed the Dockerfile still resolves from Central as before. The seeded path was verified here; the unseeded path was not, since Central is unreachable from this sandbox.
 - **The web image was not rebuilt here** (npm is unreachable from Docker builds in this sandbox). The nginx fix was verified by loading the new config into the running web container.
-- **Trivy dependency (CVE) scan:** it couldn't run in this sandbox (its database host is blocked). On GitHub it found 2 HIGH issues, both now fixed (S8).
+- **Trivy dependency (CVE) scan:** it couldn't run in this sandbox (its database host is blocked). On GitHub, the dependency scan found 2 HIGH issues (S8) and the image scan 4 CRITICAL issues (S10), all fixed by upgrades.
 - **The load numbers come from one shared 4-vCPU host** running both the stack and k6. They are a baseline, not a capacity figure. Multi-instance fanout is implemented but was not load-tested with two instances.
 
 ## 5. Known limitations (documented, not fixed)

@@ -19,6 +19,11 @@ spring:
           discovery:
             locator:
               enabled: false
+          # Gateway 5.0.6+ WebSocket el sıkışmasında Origin'i KENDİSİ denetler (CORS'tan ayrı; boşsa yalnızca
+          # aynı origin kabul edilir). nginx arkasında Host ile Origin farklı olabildiğinden izinli origin'ler açıkça
+          # verilir. Bu liste aynı zamanda siteler arası WebSocket ele geçirmeye (CSWSH) karşı korumadır.
+          websocket:
+            allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
           globalcors:
             cors-configurations:
               '[/**]':

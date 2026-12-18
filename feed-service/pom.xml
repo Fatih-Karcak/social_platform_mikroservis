@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.0.7</version>
+		<version>4.0.11</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 
@@ -15,10 +15,8 @@
 
 	<properties>
 		<java.version>25</java.version>
-		<!-- CVE-2026-54291 (SCRAM-SHA-256-PLUS düşürme): Boot'un yönettiği 42.7.11 yerine düzeltilmiş sürüm -->
-		<postgresql.version>42.7.12</postgresql.version>
 		<!-- Eureka Server ile tam uyum için Spring Cloud sürümü -->
-		<spring-cloud.version>2025.1.2</spring-cloud.version>
+		<spring-cloud.version>2025.1.6</spring-cloud.version>
 	</properties>
 
 	<!-- Spring Cloud Sürüm Yönetimi (Eureka için zorunlu) -->
